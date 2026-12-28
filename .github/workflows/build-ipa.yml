@@ -17,7 +17,9 @@ concurrency:
 jobs:
   build:
     name: Build M3U8Grab (unsigned)
-    runs-on: macos-latest
+    # 明确使用 Intel macOS 镜像：默认的 macOS arm64 托管池可能长时间无可用机器。
+    # 本项目产出未签名 IPA，x86_64 构建机同样可以交叉编译 iOS arm64。
+    runs-on: macos-15-intel
     timeout-minutes: 40
 
     steps:
