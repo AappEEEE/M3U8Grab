@@ -33,14 +33,8 @@ struct FileBrowserView: View {
             } else {
                 Section {
                     ForEach(files, id: \.self) { url in
-                        Button {
-                            if isPlayable(url) {
-                                playing = LocalMedia(url: url)
-                            } else {
-                                exportItem = SharedFile(url: url)
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
+                        HStack(spacing: 12) {
+                            Group {
                                 if isVideoLike(url) {
                                     VideoThumbnailView(url: url, width: 60, height: 42)
                                 } else {
@@ -52,30 +46,37 @@ struct FileBrowserView: View {
                                     }
                                     .frame(width: 60, height: 42)
                                 }
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(url.lastPathComponent)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(2)
-                                        .foregroundColor(.primary)
-                                    Text("\(formatBytes(FileManager.default.fileSize(at: url))) · \(modifiedText(url))")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer(minLength: 4)
-                                Button {
-                                    exportItem = SharedFile(url: url)
-                                } label: {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.subheadline)
-                                        .foregroundColor(.accentColor)
-                                        .padding(8)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("导出 \(url.lastPathComponent)")
                             }
-                            .padding(.vertical, 3)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(url.lastPathComponent)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(2)
+                                    .foregroundColor(.primary)
+                                Text("\(formatBytes(FileManager.default.fileSize(at: url))) · \(modifiedText(url))")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                exportItem = SharedFile(url: url)
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.subheadline)
+                                    .foregroundColor(.accentColor)
+                                    .padding(8)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("导出 \(url.lastPathComponent)")
                         }
-                        .buttonStyle(.plain)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if isPlayable(url) {
+                                playing = LocalMedia(url: url)
+                            } else {
+                                exportItem = SharedFile(url: url)
+                            }
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 try? FileManager.default.removeItem(at: url)

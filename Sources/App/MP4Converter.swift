@@ -370,9 +370,11 @@ enum MP4Converter {
         }
     }
 
-    private static func acceptCandidate(_ candidate: URL, expectVideo: Bool, label: String) async -> (MediaContainerReport, String)? {
+    private static func acceptCandidate(_ candidate: URL, expectVideo: Bool, expectAudio: Bool, label: String) async -> (MediaContainerReport, String)? {
         let report = await MP4ContainerDoctor.inspect(candidate)
-        if report.isDeliverable(expectVideo: expectVideo) {
+        // 音轨保护：输入明明有音轨时，绝不允许交付被静默丢掉音轨的“哑巴 MP4”（如 MP2 音轨写进 MP4 后系统不识别）。
+        let audioOK = !expectAudio || report.hasAudio
+        if report.isDeliverable(expectVideo: expectVideo), audioOK {
             return (report, label)
         }
         removeIfPresent(candidate)
@@ -392,6 +394,11 @@ enum MP4Converter {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         removeIfPresent(mp4Output)
         var failures: [String] = []
+        let sourceHasAudio: Bool = {
+            guard EmbeddedFFmpeg.isAvailable else { return false }
+            if let codec = EmbeddedFFmpeg.probeCodec(inputs[0], selector: "a:0"), !codec.isEmpty { return true }
+            return false
+        }()
 
         // 1. 原生直封装（纯 TS → H.264/AAC MP4，不落盘中间 TS，最快）。产出必须过系统体检。
         if looksLikeMPEGTS(inputs[0]) {
@@ -407,7 +414,7 @@ enum MP4Converter {
                 }
                 try Task.checkCancellation()
                 progress(0.50, "正在用系统播放器实测封装结果…")
-                if await acceptCandidate(nativeTemp, expectVideo: expectVideo, label: "原生直封装") != nil {
+                if await acceptCandidate(nativeTemp, expectVideo: expectVideo, expectAudio: sourceHasAudio, label: "原生直封装") != nil {
                     try FileManager.default.moveItem(at: nativeTemp, to: mp4Output)
                     let codec = EmbeddedFFmpeg.isAvailable ? EmbeddedFFmpeg.codecSummary(for: mp4Output) : report.videoCodec
                     return MP4ConversionOutcome(
@@ -470,12 +477,18 @@ enum MP4Converter {
                 }
                 try Task.checkCancellation()
                 progress(fractionRange.upperBound, "正在验证 \(label) 产物…")
-                if let accepted = await acceptCandidate(candidate, expectVideo: expectVideo, label: label) {
-                    _ = accepted
+                if await acceptCandidate(candidate, expectVideo: expectVideo, expectAudio: sourceHasAudio, label: label) != nil {
                     removeIfPresent(mp4Output)
                     try FileManager.default.moveItem(at: candidate, to: mp4Output)
                     let codec = EmbeddedFFmpeg.codecSummary(for: mp4Output)
-                    let modeText = label.contains("转码") ? "兼容重编码" : "无损转封装（未重新编码视频）"
+                    let modeText: String
+                    if label.contains("兼容重编码") {
+                        modeText = "兼容重编码视频"
+                    } else if label.contains("音轨转 AAC") {
+                        modeText = "视频无损拷贝 · 音轨转 AAC"
+                    } else {
+                        modeText = "音视频流拷贝（未重新编码）"
+                    }
                     return MP4ConversionOutcome(
                         outputURL: mp4Output,
                         producedMP4: true,
@@ -524,7 +537,7 @@ enum MP4Converter {
             }
             try Task.checkCancellation()
             progress(0.86, "正在验证系统封装产物…")
-            if await acceptCandidate(systemTemp, expectVideo: expectVideo, label: "系统兼容封装") != nil {
+            if await acceptCandidate(systemTemp, expectVideo: expectVideo, expectAudio: sourceHasAudio, label: "系统兼容封装") != nil {
                 removeIfPresent(mp4Output)
                 try FileManager.default.moveItem(at: systemTemp, to: mp4Output)
                 return MP4ConversionOutcome(

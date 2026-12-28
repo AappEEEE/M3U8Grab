@@ -80,7 +80,9 @@ struct DownloadsTab: View {
                                             showDetails: { selectedJob = job },
                                             pause: { store.pause(job) },
                                             resume: { store.resume(job) },
-                                            cancel: { store.cancel(job) }
+                                            cancel: { store.cancel(job) },
+                                            convertToMP4: { store.convertToMP4(job) },
+                                            saveToPhotos: { store.saveToPhotos(job) }
                                         )
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 9)
@@ -196,6 +198,8 @@ struct JobRow: View {
     let pause: () -> Void
     let resume: () -> Void
     let cancel: () -> Void
+    let convertToMP4: () -> Void
+    let saveToPhotos: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -303,7 +307,7 @@ struct JobRow: View {
         } else if job.phase == .finished {
             HStack(spacing: 10) {
                 if job.isConverting == false, job.canConvertToMP4 {
-                    Button { store.convertToMP4(job) } label: {
+                    Button(action: convertToMP4) {
                         Label("转 MP4", systemImage: "film").frame(minHeight: 30)
                     }
                     .buttonStyle(.borderedProminent)
@@ -312,7 +316,7 @@ struct JobRow: View {
                 if let url = job.outputURL {
                     let isTS = url.pathExtension.lowercased() == "ts"
                     Button {
-                        if !isTS { store.saveToPhotos(job) }
+                        if !isTS { saveToPhotos() }
                     } label: {
                         Label(job.savedToPhotos ? "已存相册" : "存相册", systemImage: "photo.on.rectangle").frame(minHeight: 30)
                     }

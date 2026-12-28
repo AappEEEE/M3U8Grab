@@ -123,6 +123,13 @@ struct MP4PipelineRegression {
 
         let report = await MP4ContainerDoctor.inspect(outcome.outputURL)
         print("  [doctor] \(report.shortReason) 尺寸=\(report.width)x\(report.height)")
+        let inputHadAudio = EmbeddedFFmpeg.probeCodec(inputs[0], selector: "a:0").map { !$0.isEmpty } ?? false
+        if inputHadAudio {
+            guard report.hasAudio else {
+                throw StepError("\(name)：输入含音轨但成品丢失音轨（哑巴 MP4 防护门禁应阻止此情况）")
+            }
+            print("  [audio] 音轨保留校验通过：输出音轨编码 = \(EmbeddedFFmpeg.probeCodec(outcome.outputURL, selector: "a:0") ?? "?")")
+        }
         guard report.isDeliverable(expectVideo: expectVideo) else {
             throw StepError("\(name)：MP4Converter 交付了未通过体检的文件：\(report.shortReason)")
         }

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 import AVFoundation
 
@@ -42,7 +43,7 @@ final class ThumbnailCache: @unchecked Sendable {
     func load(url: URL, maxPixel: CGFloat = 220) async -> UIImage? {
         if let hit = cachedImage(for: url) { return hit }
         let key = cacheKey(for: url)
-        return await Task.detached(priority: .utility) { [memory] in
+        return await Task.detached(priority: .utility) { [memory, queue] in
             let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             // 避开 0 秒黑帧，优先取 0.5 秒附近的首个可解码画面，失败再退回 0 秒。
             let generator = AVAssetImageGenerator(asset: asset)
@@ -62,7 +63,7 @@ final class ThumbnailCache: @unchecked Sendable {
             guard let finalFrame = cgImage else { return nil }
             let image = UIImage(cgImage: finalFrame)
             if let jpeg = image.jpegData(compressionQuality: 0.82) {
-                self.queue.async {
+                queue.async {
                     Paths.createIfNeeded(Paths.thumbnails)
                     let target = Paths.thumbnails.appendingPathComponent("\(key).jpg")
                     try? jpeg.write(to: target, options: .atomic)
