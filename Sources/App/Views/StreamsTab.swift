@@ -51,22 +51,19 @@ struct StreamsTab: View {
                     streamList
                 }
              }
-             .navigationTitle("已嗅探")
-             .liquidGlassScene()
-             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题、域名或链接")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        importFromClipboard()
-                    } label: {
-                        Image(systemName: "doc.on.clipboard")
-                    }
-                    .accessibilityLabel("从剪贴板导入链接")
-                }
+              .navigationTitle("已嗅探")
+              .navigationBarTitleDisplayMode(.large)
+              .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
-                        Button {
-                            selectedTab = 0
+                         Button {
+                             importFromClipboard()
+                         } label: {
+                             Label("从剪贴板导入链接", systemImage: "doc.on.clipboard")
+                         }
+                         Divider()
+                         Button {
+                             selectedTab = 0
                         } label: {
                             Label("回到浏览器继续嗅探", systemImage: "safari")
                         }
@@ -102,6 +99,7 @@ struct StreamsTab: View {
             }
         }
         .navigationViewStyle(.stack)
+        .liquidGlassScene()
     }
 
     /// 从剪贴板抓第一个视频链接：系统 Safari 里用书签小工具复制后走这里。
@@ -146,26 +144,49 @@ struct StreamsTab: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
-            Picker("类型", selection: $filter) {
-                ForEach(KindFilter.allCases) { item in
-                    Text(item.title).tag(item)
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                TextField("搜索标题、域名或链接", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .font(.subheadline)
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 260)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color(.tertiarySystemFill))
+            )
 
-            Spacer(minLength: 0)
+            HStack(spacing: 10) {
+                Picker("类型", selection: $filter) {
+                    ForEach(KindFilter.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
 
-            Text("\(visibleStreams.count)/\(sniffer.streams.count)")
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.secondary)
+                Text("\(visibleStreams.count)/\(sniffer.streams.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .fixedSize()
+            }
         }
-         .padding(.horizontal, 14)
-         .padding(.vertical, 8)
-         .glassSurface(cornerRadius: 18)
-         .padding(.horizontal, 12)
-         .padding(.top, 8)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
     }
 
     private var streamList: some View {
@@ -215,6 +236,7 @@ struct StreamsTab: View {
             }
          }
          .listStyle(.insetGrouped)
+         .listSectionSeparator(.hidden, edges: .top)
          .liquidGlassListScene()
     }
 
@@ -280,6 +302,7 @@ struct StreamsTab: View {
             .padding(.top, 4)
         }
         .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -331,7 +354,7 @@ struct StreamRow: View, Equatable {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .glassSurface(cornerRadius: 18)
+        .glassListCard(cornerRadius: 18)
      }
 
     private var metadataText: String {

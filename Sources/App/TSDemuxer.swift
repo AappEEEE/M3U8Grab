@@ -31,7 +31,14 @@ private final class PESAccumulator {
     }
 
     func append(_ bytes: Data) {
-        if active { data.append(bytes) }
+        if active {
+            if data.count > 16_000_000 {
+                data.removeAll(keepingCapacity: true)
+                active = false
+                return
+            }
+            data.append(bytes)
+        }
     }
 
     func finish() -> Data? {
@@ -143,6 +150,8 @@ private final class DemuxSession {
     private var audio: AudioSampleWriter?
     private var videoPID: Int?
     private var audioPID: Int?
+    private var pmtPIDs: Set<Int> = []
+    private var aacPIDs: Set<Int> = []
     private var accumulators: [Int: PESAccumulator] = [:]
 
     init(directory: URL) { self.directory = directory }
@@ -152,7 +161,7 @@ private final class DemuxSession {
         while let packet = try reader.nextPacket() {
             if packet[1] & 0x80 != 0 || packet[3] & 0xc0 != 0 { continue }
             let pid = (Int(packet[1] & 0x1f) << 8) | Int(packet[2])
-            if pid == 0 || pid == 0x1fff { continue }
+            if pid == 0x1fff { continue }
             let adaptation = Int((packet[3] >> 4) & 3)
             guard adaptation == 1 || adaptation == 3 else { continue }
             var start = Int(packet[1] & 0x0f) * 4
@@ -163,13 +172,18 @@ private final class DemuxSession {
                 guard start <= 188 else { continue }
             }
             guard start < 188 else { continue }
-            let payload = Data(packet[start..<188])
             let unitStart = packet[1] & 0x40 != 0
+            if pid == 0 || pmtPIDs.contains(pid) {
+                if unitStart { parseTableSection(Data(packet[start..<188]), isPAT: pid == 0) }
+                continue
+            }
+            let payload = Data(packet[start..<188])
             if unitStart {
                 if let existing = accumulators[pid], let completed = existing.finish() {
                     try route(completed, pid: pid)
                 }
-                if payload.count >= 4, payload[0] == 0, payload[1] == 0, payload[2] == 1, payload[3] >= 0xc0 {
+                if payload.count >= 4, payload[0] == 0, payload[1] == 0, payload[2] == 1,
+                   (payload[3] >= 0xe0 || (payload[3] >= 0xc0 && payload[3] <= 0xdf)) {
                     accumulators[pid] = PESAccumulator(first: payload)
                 } else {
                     accumulators.removeValue(forKey: pid)
@@ -178,23 +192,63 @@ private final class DemuxSession {
                 existing.append(payload)
             }
         }
+        // 注意：不在每个分片末尾 flush，跨分片边界的 PES 帧保留到下一分片的 unitStart 或整体结束时才完整落盘。
+    }
+
+    /// 解析 PAT / PMT（只做基本指针字段处理，识别真正的 AAC ADTS 音频 PID，避免 AC-3 / 私有流误入选）。
+    private func parseTableSection(_ raw: Data, isPAT: Bool) {
+        guard raw.count > 8 else { return }
+        var offset = 0
+        if raw[0] & 0x40 != 0 {
+            let pointer = Int(raw[0])
+            offset = 1 + pointer
+        }
+        guard offset + 8 < raw.count, raw[offset] == (isPAT ? 0x00 : 0x02) else { return }
+        let sectionLength = ((Int(raw[offset + 1]) & 0x0f) << 8) | Int(raw[offset + 2])
+        let end = min(raw.count, offset + 3 + sectionLength - 4) // 去掉末尾 CRC32
+        guard end > offset + 12 else { return }
+        if isPAT {
+            var pos = offset + 8
+            while pos + 4 <= end {
+                let programNumber = (Int(raw[pos]) << 8) | Int(raw[pos + 1])
+                let programMapPID = (Int(raw[pos + 2] & 0x1f) << 8) | Int(raw[pos + 3])
+                if programNumber != 0 { pmtPIDs.insert(programMapPID) }
+                pos += 4
+            }
+        } else {
+            let programInfoLength = ((Int(raw[offset + 10]) & 0x0f) << 8) | Int(raw[offset + 11])
+            var pos = offset + 12 + programInfoLength
+            while pos + 5 <= end {
+                let streamType = raw[pos]
+                let elementaryPID = (Int(raw[pos + 1] & 0x1f) << 8) | Int(raw[pos + 2])
+                let esInfoLength = (Int(raw[pos + 3] & 0x0f) << 8) | Int(raw[pos + 4])
+                if streamType == 0x0f { aacPIDs.insert(elementaryPID) }
+                pos += 5 + esInfoLength
+            }
+        }
+    }
+
+    private func flushPending() throws {
         for pid in accumulators.keys.sorted() {
             if let existing = accumulators[pid], let completed = existing.finish() {
                 try route(completed, pid: pid)
             }
         }
+        accumulators.removeAll()
     }
 
     private func route(_ pes: Data, pid: Int) throws {
         guard let parsed = PESTimestamp.payload(in: pes), parsed.offset < pes.count else { return }
         let streamID = pes[3]
         let elementary = pes.subdata(in: parsed.offset..<pes.count)
-        if streamID >= 0xe0 {
+        if streamID >= 0xe0, streamID <= 0xef {
             guard videoPID == nil || videoPID == pid else { return }
             videoPID = pid
             if video == nil { video = try VideoSampleWriter(directory: directory) }
             try video!.append(elementary: elementary, pts: parsed.pts, dts: parsed.dts)
-        } else {
+        } else if streamID >= 0xc0, streamID <= 0xdf {
+            // PMT 已声明 AAC PID 时只接受 AAC，避免把 MP3/AC-3 喂给 ADTS 解析器后整体报错。
+            if !aacPIDs.isEmpty && !aacPIDs.contains(pid) { return }
             guard audioPID == nil || audioPID == pid else { return }
             audioPID = pid
             if audio == nil { audio = try AudioSampleWriter(directory: directory) }
@@ -203,12 +257,13 @@ private final class DemuxSession {
     }
 
     func finish(output: URL, started: Date) throws -> NativeMuxReport {
+        try flushPending()
+        try video?.finish()
+        try audio?.finish()
         var activeTracks: [MP4SampleWriter] = []
         if let videoTrack = video?.output { activeTracks.append(videoTrack) }
         if let audioTrack = audio?.output { activeTracks.append(audioTrack) }
         guard !activeTracks.isEmpty else { throw NativeMuxError.noMedia }
-        try video?.finish()
-        try audio?.finish()
         let finalURL = output.deletingLastPathComponent().appendingPathComponent(".m3u8grab-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: finalURL) }
         do { try Data().write(to: finalURL, options: .atomic) } catch { throw NativeMuxError.io(error.localizedDescription) }
@@ -217,10 +272,20 @@ private final class DemuxSession {
             handle = try FileHandle(forWritingTo: finalURL)
             defer { try? handle.close() }
             let ftyp = NativeMP4Layout.ftyp(handlers: activeTracks.map(\.handler))
-            let payloadBytes = activeTracks.reduce(UInt64(0)) { $0 + $1.payloadBytes }
-            let mdatOffset = UInt64(ftyp.count) // start of the 16-byte large-size box header
-            let payloadOffset = mdatOffset + 16
+            let movieTimescale: UInt32 = 1000
+            // 先写占位 moov 计算精确长度，再把 moov 放在 mdat 前面（faststart），保证 Quick Look 边下边播。
+            let placeholderMoov = try NativeMP4Layout.moov(tracks: activeTracks, payloadOffset: 0, movieTimescale: movieTimescale, movieDuration: 0)
+            let mdatHeaderSize: UInt64 = 16
+            let payloadOffset = UInt64(ftyp.count) + UInt64(placeholderMoov.count) + mdatHeaderSize
+            let movieDuration = activeTracks.map { track -> UInt64 in
+                let duration = UInt64(max(0, track.totalDuration))
+                return (duration * UInt64(movieTimescale) + UInt64(track.timescale) / 2) / UInt64(track.timescale)
+            }.max() ?? 0
+            let moov = try NativeMP4Layout.moov(tracks: activeTracks, payloadOffset: payloadOffset, movieTimescale: movieTimescale, movieDuration: movieDuration)
+            guard moov.count == placeholderMoov.count else { throw NativeMuxError.io("moov 尺寸不稳定") }
             try handle.write(contentsOf: ftyp)
+            try handle.write(contentsOf: moov)
+            let payloadBytes = activeTracks.reduce(UInt64(0)) { $0 + $1.payloadBytes }
             var mdatHeader = be32(1)
             mdatHeader.append("mdat".data(using: .ascii)!)
             mdatHeader.append(be64(payloadBytes + 16))
@@ -238,13 +303,6 @@ private final class DemuxSession {
                     remaining -= UInt64(chunk.count)
                 }
             }
-            let movieTimescale: UInt32 = 1000
-            let movieDuration = activeTracks.map { track -> UInt64 in
-                let duration = UInt64(max(0, track.totalDuration))
-                return (duration * UInt64(movieTimescale) + UInt64(track.timescale) / 2) / UInt64(track.timescale)
-            }.max() ?? 0
-            let moov = try NativeMP4Layout.moov(tracks: activeTracks, payloadOffset: payloadOffset, movieTimescale: movieTimescale, movieDuration: movieDuration)
-            try handle.write(contentsOf: moov)
             try handle.synchronize()
         } catch let error as NativeMuxError {
             throw error

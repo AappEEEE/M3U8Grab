@@ -59,7 +59,8 @@ enum StreamActions {
             url: stream.url,
             title: stream.displayTitle,
             referer: sniffer.referer(for: stream),
-            saveToPhotos: false
+            saveToPhotos: false,
+            format: .mp4
         )
     }
 

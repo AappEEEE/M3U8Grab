@@ -1,4 +1,6 @@
 import SwiftUI
+import AVKit
+import AVFoundation
 
 struct SharedFile: Identifiable {
     let id = UUID()
@@ -23,6 +25,8 @@ struct DownloadsTab: View {
     let sniffer: Sniffer
     @State private var selectedJob: DownloadJob?
     @State private var shareItem: SharedFile?
+    @State private var exportItem: SharedFile?
+    @State private var playingItem: SharedFile?
     @State private var showSettings = false
     @State private var filter: DownloadFilter = .all
 
@@ -88,18 +92,24 @@ struct DownloadsTab: View {
                                                 Button(role: .destructive) { store.remove(job, deleteFile: true) } label: { Label("删除", systemImage: "trash") }
                                                     .disabled(job.isStopping)
                                                 if job.phase == .finished, let url = job.outputURL {
+                                                    Button { exportItem = SharedFile(url: url) } label: { Label("存到文件", systemImage: "folder.badge.plus") }.tint(.indigo)
                                                     Button { shareItem = SharedFile(url: url) } label: { Label("分享", systemImage: "square.and.arrow.up") }.tint(.blue)
                                                 }
                                             }
                                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                                Button {
-                                                    copyToPasteboard(job.sourceURL.absoluteString)
-                                                    store.toast = "已复制下载地址"
-                                                } label: { Label("复制地址", systemImage: "doc.on.doc") }.tint(.indigo)
+                                                if job.phase == .finished, let url = job.outputURL,
+                                                   ["mp4", "mov", "m4v", "mp3", "m4a"].contains(url.pathExtension.lowercased()) {
+                                                    Button { playingItem = SharedFile(url: url) } label: { Label("播放", systemImage: "play.fill") }.tint(.green)
+                                                } else {
+                                                    Button {
+                                                        copyToPasteboard(job.sourceURL.absoluteString)
+                                                        store.toast = "已复制下载地址"
+                                                    } label: { Label("复制地址", systemImage: "doc.on.doc") }.tint(.indigo)
+                                                }
                                             }
                                     }
                                 } footer: {
-                                    Text("文件保存在「文件」App › 我的 iPhone › M3U8 Grab › Downloads。")
+                                    Text("成品直接保存在「文件」App › 我的 iPhone › M3U8 Grab 根目录（临时分片放在 Library 工作区，不会混进文件列表）。点任务可看预览并「保存到文件…」存到任意位置。")
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
@@ -110,7 +120,6 @@ struct DownloadsTab: View {
                 }
             }
             .navigationTitle("下载")
-            .liquidGlassScene()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -129,6 +138,10 @@ struct DownloadsTab: View {
             .sheet(item: $selectedJob) { JobDetailSheet(jobID: $0.id, store: store) }
             .sheet(isPresented: $showSettings) { SettingsSheet(store: store) }
             .sheet(item: $shareItem) { ActivityView(items: [$0.url]) }
+            .sheet(item: $exportItem) { DocumentExporter(urls: [$0.url]) }
+            .sheet(item: $playingItem) { item in
+                PlayerSheet(title: item.url.deletingPathExtension().lastPathComponent, url: item.url, referer: nil)
+            }
             .overlay(alignment: .bottom) {
                 if let toast = store.toast {
                     Text(toast).font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 9)
@@ -138,6 +151,7 @@ struct DownloadsTab: View {
             }
         }
         .navigationViewStyle(.stack)
+        .liquidGlassScene()
     }
 
     private var filteredJobs: [DownloadJob] {
@@ -198,14 +212,25 @@ struct JobRow: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 9) {
-                Image(systemName: iconName).foregroundColor(iconColor).frame(width: 22)
-                Text(job.title).font(.subheadline.weight(.medium)).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(1)
-                Text(job.format.displayName).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(Color(.tertiarySystemFill)).clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .fixedSize()
+            HStack(spacing: 10) {
+                if job.phase == .finished, let url = job.outputURL {
+                    VideoThumbnailView(url: url, width: 60, height: 42)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        if job.phase != .finished {
+                            Image(systemName: iconName).foregroundColor(iconColor).font(.subheadline)
+                        }
+                        Text(job.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .layoutPriority(1)
+                    }
+                    HStack(spacing: 6) {
+                        Text(actualFormatBadge).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill)).clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        Text(job.statusText).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                    }
+                }
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(.secondary)
             }
             if job.isConverting {
@@ -225,8 +250,8 @@ struct JobRow: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
                         .truncationMode(.tail)
-                    if let error = job.errorText, job.phase != .finished {
-                        Text(error).font(.caption2).foregroundColor(.red).lineLimit(2)
+                    if let error = job.errorText {
+                        Text(error).font(.caption2).foregroundColor(job.phase == .finished ? .orange : .red).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 4)
@@ -237,6 +262,11 @@ struct JobRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    private var actualFormatBadge: String {
+        if let ext = job.outputURL?.pathExtension.lowercased(), !ext.isEmpty { return ext.uppercased() }
+        return job.format.displayName
     }
 
     @ViewBuilder
@@ -270,6 +300,28 @@ struct JobRow: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+        } else if job.phase == .finished {
+            HStack(spacing: 10) {
+                if job.isConverting == false, job.canConvertToMP4 {
+                    Button { store.convertToMP4(job) } label: {
+                        Label("转 MP4", systemImage: "film").frame(minHeight: 30)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                if let url = job.outputURL {
+                    let isTS = url.pathExtension.lowercased() == "ts"
+                    Button {
+                        if !isTS { store.saveToPhotos(job) }
+                    } label: {
+                        Label(job.savedToPhotos ? "已存相册" : "存相册", systemImage: "photo.on.rectangle").frame(minHeight: 30)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isTS || job.savedToPhotos)
+                }
+                Spacer(minLength: 0)
+            }
         }
     }
 
@@ -300,6 +352,10 @@ struct JobDetailSheet: View {
     let jobID: UUID
     @ObservedObject var store: DownloadStore
     @State private var share: SharedFile?
+    @State private var exportURLs: [URL]?
+    @State private var showPlayer = false
+    @State private var inlinePlayer: AVPlayer?
+    @State private var containerStatus: String?
     @Environment(\.dismiss) private var dismiss
 
     private var job: DownloadJob? {
@@ -328,10 +384,57 @@ struct JobDetailSheet: View {
         }
         .navigationViewStyle(.stack)
         .sheet(item: $share) { ActivityView(items: [$0.url]) }
+        .sheet(isPresented: Binding(
+            get: { exportURLs != nil },
+            set: { if !$0 { exportURLs = nil } }
+        )) {
+            DocumentExporter(urls: exportURLs ?? [])
+        }
+        .onDisappear { inlinePlayer?.pause() }
     }
 
     private func detailList(for job: DownloadJob) -> some View {
         List {
+            if job.phase == .finished, let url = job.outputURL {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if url.pathExtension.lowercased() != "ts" {
+                            ZStack {
+                                Color.black
+                                if let inlinePlayer {
+                                    VideoPlayer(player: inlinePlayer)
+                                } else {
+                                    ProgressView().progressViewStyle(.circular).tint(.white)
+                                }
+                            }
+                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .onAppear { setupInlinePlayerIfNeeded(url: url) }
+                        } else {
+                            HStack(spacing: 12) {
+                                VideoThumbnailView(url: url, width: 96, height: 62)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("MPEG-TS 流").font(.subheadline.weight(.semibold))
+                                    Text("系统相册不支持直接播放 TS；点下方「转为 MP4」即可在本机生成系统可播的 MP4（不会重新联网下载）。")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        if let containerStatus {
+                            Label(containerStatus, systemImage: containerStatus.hasPrefix("✓") ? "checkmark.seal.fill" : "info.circle.fill")
+                                .font(.caption2)
+                                .foregroundColor(containerStatus.hasPrefix("✓") ? .green : .orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                }
+            }
             Section("任务") {
                 labeled("标题", job.title)
                 labeled("来源", job.sourceURL.absoluteString, small: true)
@@ -354,6 +457,7 @@ struct JobDetailSheet: View {
                     labeled("速度 · 剩余", [job.speedText, job.etaText].compactMap { $0 }.joined(separator: " · "))
                 }
                 if job.phase == .finished { labeled("大小", job.outputSizeText) }
+                if let url = job.outputURL { labeled("保存位置", url.lastPathComponent + "（文件 App › 我的 iPhone › M3U8 Grab）", small: true) }
             }
             if let error = job.errorText {
                 Section("提示") { Text(error).font(.caption).foregroundColor(.red) }
@@ -373,14 +477,28 @@ struct JobDetailSheet: View {
                     }
                 }
                 if job.phase == .finished, let url = job.outputURL {
+                    let ext = url.pathExtension.lowercased()
                     if job.canConvertToMP4 {
-                        Button { store.convertToMP4(job) } label: { Label("从保留的 TS 转换为 MP4", systemImage: "film") }
+                        Button { store.convertToMP4(job) } label: {
+                            Label(ext == "ts" ? "将保留的 TS 转为 MP4（本地完成）" : "重新转封装 / 修复为 MP4", systemImage: "film")
+                        }
                     }
                     if !job.isConverting {
-                        Button { share = SharedFile(url: url) } label: { Label("分享 / 导出", systemImage: "square.and.arrow.up") }
-                        Button { store.saveToPhotos(job) } label: { Label(job.savedToPhotos ? "已保存到相册" : "保存到相册", systemImage: "photo.on.rectangle") }.disabled(job.savedToPhotos)
+                        Button {
+                            inlinePlayer?.pause()
+                            showPlayer = true
+                        } label: { Label("全屏沉浸播放", systemImage: "play.rectangle.fill") }
+                        .disabled(ext == "ts")
+
+                        Button { store.saveToPhotos(job) } label: {
+                            Label(job.savedToPhotos ? "已保存到相册" : "保存到相册", systemImage: "photo.on.rectangle")
+                        }
+                        .disabled(job.savedToPhotos || ext == "ts" || ext == "mkv")
+
+                        Button { exportURLs = [url] } label: { Label("保存到文件…", systemImage: "folder.badge.plus") }
+                        Button { share = SharedFile(url: url) } label: { Label("分享 / 导出到其他 App", systemImage: "square.and.arrow.up") }
                     }
-                    Button { openFolderInFiles(Paths.downloads) } label: { Label("在「文件」中查看", systemImage: "folder") }
+                    Button { openFolderInFiles(Paths.downloads) } label: { Label("在「文件」App 中打开 M3U8 Grab 文件夹", systemImage: "folder") }
                 }
                 Button(role: .destructive) { store.remove(job, deleteFile: true); dismiss() } label: { Label("删除任务与文件", systemImage: "trash") }
                     .disabled(job.isStopping || job.isConverting)
@@ -388,6 +506,31 @@ struct JobDetailSheet: View {
         }
         .listStyle(.insetGrouped)
         .liquidGlassListScene()
+        .fullScreenCover(isPresented: $showPlayer) {
+            if let url = job.outputURL {
+                PlayerSheet(title: job.title, url: url, referer: nil)
+            }
+        }
+        .task(id: job.outputURL) {
+            if let url = job.outputURL, job.phase == .finished {
+                let report = await MP4ContainerDoctor.inspect(url)
+                if url.pathExtension.lowercased() == "mp4" {
+                    containerStatus = report.isDeliverable(expectVideo: true)
+                        ? "✓ 系统可播性检测通过（\(report.width)×\(report.height) · \(formatDuration(report.duration))）"
+                        : "⚠️ 系统播放器未通过检测（\(report.shortReason)），建议点「重新转封装 / 修复为 MP4」"
+                } else {
+                    containerStatus = nil
+                }
+            }
+        }
+    }
+
+    private func setupInlinePlayerIfNeeded(url: URL) {
+        guard inlinePlayer == nil else { return }
+        let player = AVPlayer(url: url)
+        player.allowsExternalPlayback = true
+        inlinePlayer = player
+        player.play()
     }
 
     private func labeled(_ name: String, _ value: String, small: Bool = false) -> some View {
@@ -418,5 +561,6 @@ struct SettingsSheet: View {
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
+        .liquidGlassScene()
     }
 }

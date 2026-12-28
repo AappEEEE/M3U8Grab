@@ -38,6 +38,7 @@ def main() -> None:
     parser.add_argument("--expected-version")
     parser.add_argument("--expected-build")
     parser.add_argument("--require-live-activity", action="store_true")
+    parser.add_argument("--require-ffmpeg", action="store_true")
     args = parser.parse_args()
 
     ipa = args.ipa.resolve()
@@ -75,6 +76,23 @@ def main() -> None:
 
         executable = app_info["CFBundleExecutable"]
         assert contains_arm64(read(executable)), "Main executable is not arm64 Mach-O"
+
+        if args.require_ffmpeg:
+            frameworks = set()
+            for name in names:
+                prefix = app_root + "Frameworks/"
+                if name.startswith(prefix) and ".framework/Info.plist" in name:
+                    frameworks.add(name[len(prefix):].split("/", 1)[0])
+            required = {"ffmpegkit.framework", "libavformat.framework", "libavcodec.framework"}
+            missing = required - frameworks
+            assert not missing, f"Missing embedded ffmpeg frameworks: {missing} (present: {sorted(frameworks)})"
+            for fw in sorted(required):
+                fw_dir = app_root + f"Frameworks/{fw}/"
+                fw_name = fw[:-len(".framework")]
+                info = plistlib.loads(archive.read(fw_dir + "Info.plist"))
+                binary_name = info.get("CFBundleExecutable", fw_name)
+                assert contains_arm64(archive.read(fw_dir + binary_name)), f"{fw} binary is not arm64"
+            print(f"PASS: embedded ffmpeg frameworks present and arm64 ({len(frameworks)} total)")
 
         extensions = {}
         extension_infos = [name for name in names

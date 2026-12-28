@@ -125,6 +125,7 @@ struct ManualDownloadView: View {
                 .disabled(!hasInput)
             }
         }
+        .liquidGlassListScene()
         .navigationTitle("手动下载")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

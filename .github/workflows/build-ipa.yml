@@ -108,6 +108,30 @@ jobs:
           test -f Sources/App/Resources/injected.js
           python3 -c "import json;json.load(open('Sources/SafariExt/Resources/manifest.json'));print('manifest ok')"
 
+      - name: Run macOS MP4 pipeline + AVURLAsset playability regression
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/ffmpeg-bin:$PATH"
+          xcodegen generate --spec project.macos-test.yml
+          xcodebuild \
+            -project MP4PipelineRegression.xcodeproj \
+            -scheme MP4PipelineRegression \
+            -configuration Release \
+            -derivedDataPath build/MacosTest \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=YES \
+            build
+          BIN=$(find build/MacosTest/Build/Products -name MP4PipelineRegression -type f -perm -111 | grep -v '/PackageFrameworks/' | head -n 1)
+          echo "regression binary: $BIN"
+          FF_FW_DIR=$(dirname "$(find build/MacosTest/Build/Products -name ffmpegkit.framework -maxdepth 5 -type d | head -n 1)")
+          BIN_DIR=$(dirname "$BIN")
+          ln -sfn "$FF_FW_DIR" "$BIN_DIR/PackageFrameworks" || true
+          ln -sfn "$FF_FW_DIR" "$BIN_DIR/Frameworks" || true
+          export DYLD_FRAMEWORK_PATH="$FF_FW_DIR:${DYLD_FRAMEWORK_PATH:-}"
+          "$BIN"
+
       - name: Build (no code signing)
         run: |
           set -o pipefail
@@ -173,7 +197,8 @@ jobs:
             --sha256-file sha256.txt \
             --expected-version "$APP_VERSION" \
             --expected-build "$APP_BUILD" \
-            --require-live-activity
+            --require-live-activity \
+            --require-ffmpeg
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -197,13 +222,11 @@ jobs:
           TITLE="M3U8 Grab v${APP_VERSION} (build ${APP_BUILD}) · #${GITHUB_RUN_NUMBER}"
           NOTES=$(cat <<EOF
           ## v${APP_VERSION} · build ${APP_BUILD} · 构建 #${GITHUB_RUN_NUMBER}
-          - 修复 MP4 转封装后没有可用音视频轨：原生 H.264 + AAC-LC MPEG-TS 直封装保留音轨和 B 帧显示顺序，系统封装继续作为兼容回退，仍失败时保留完整 TS。
-          - 旧任务留下的 assembled.ts 可直接转换为 MP4；下载与二次转换进度都会同步到灵动岛和锁屏 Live Activity（iOS 16.1 起）。
-          - 后台辅助默认关闭，可在工具页主动选择静音混音或非精确定位；无活跃任务、权限拒绝或音频中断时停止并显示状态。
-          - 嗅探增加 MIME、响应正文特征、无后缀清单、文件名/大小/Range 元数据，批量去重并减少重复扫描。
-          - 恢复 Liquid Glass 环境、资源卡片和可拖动页面资源悬浮球；高频下载刷新按界面节奏合并。
-          - CI 执行 HLS/嗅探回归、真实音视频 fixture 严格解码和逐帧哈希比较，并验证 App、Safari 与 Widget 的版本和 IPA 结构。
-          - 性能优化未宣称普适 500 倍；动态岛、后台行为与真机兼容性仍以实际设备为准。旧 Release 与历史安装包不变。
+          - **彻底修复「转封装出的 MP4 打不开、无画面缩略图」**：内置 FormatForge 同款 FFmpeg 内核（ffmpeg-kit），按「原生直封装（PES 跨分片连续拼接）→ FFmpeg 无损转封装（+faststart）→ 音轨自动转 AAC → 系统封装 → FFmpeg 兼容重编码」逐级回退；每一级产出都用系统 \`AVURLAsset\` 可播性 + 首帧解码实测把关，通不过绝不交付假 MP4，失败时完整保留原始 TS。
+          - **播放器与导出体验对齐 FormatForge**：下载/本地文件列表显示首帧缩略图与真实文件格式；详情页内置播放器可直接播放；提供「保存到相册」「保存到文件…」（系统导出面板可存 iCloud Drive）和分享面板。旧版打不开的文件可点「重新转封装 / 修复为 MP4」在本机重转，无需重新下载。
+          - **界面错位与背景接缝修复**：移除「已嗅探」页双层毛玻璃筛选卡、iOS 26 \`.searchable\` 浮动抽屉与幽灵胶囊按钮，合并右上角菜单与内联搜索栏；背景改为整屏只绘制一层连续矢量渐变，消除列表与外层光斑错位产生的矩形色块接缝。
+          - **存储目录清理**：分片缓存、缩略图缓存与状态文件移入 Library/Application Support（不再暴露在「文件」App）；成品 MP4 直接放在「文件 › 我的 iPhone › M3U8 Grab」根目录，自动迁移旧目录文件。
+          - **其他**：保留灵动岛/锁屏 Live Activity、可控后台混音保活、网页与 Safari 嗅探、下载进度流化合并。性能不宣称普适 500 倍；动态岛与后台行为以真机为准。旧 Release 与历史安装包不覆盖。
 
           此 IPA 未签名。Sideloadly/AltStore/SideStore 等安装工具需要个人 Apple ID 或签名证书；TrollStore 按其适用系统和安装流程操作。
           下载资产：M3U8Grab.ipa；校验文件：sha256.txt。

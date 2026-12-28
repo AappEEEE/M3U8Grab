@@ -71,7 +71,8 @@ final class DownloadStore: ObservableObject {
     }
 
     init() {
-        stateURL = Paths.documents.appendingPathComponent("state.json")
+        Paths.migrateLegacyStorageIfNeeded()
+        stateURL = Paths.stateFile
         restore()
     }
 
@@ -90,12 +91,12 @@ final class DownloadStore: ObservableObject {
     }
 
     @discardableResult
-    func startDirect(url: URL, title: String, referer: String?, saveToPhotos: Bool) -> DownloadJob {
+    func startDirect(url: URL, title: String, referer: String?, saveToPhotos: Bool, format: OutputFormat = .mp4) -> DownloadJob {
         let job = DownloadJob(
             title: sanitizeFileName(title),
             sourceURL: url,
             referer: referer,
-            format: .mp4,
+            format: format,
             saveToPhotos: saveToPhotos || autoSaveToPhotos,
             concurrency: 1,
             isDirect: true
@@ -125,7 +126,7 @@ final class DownloadStore: ObservableObject {
     }
 
     func convertToMP4(_ job: DownloadJob) {
-        guard job.canConvertToMP4 else { return }
+        guard job.canRepairOutput else { return }
         job.convertRetainedTS()
         persist()
     }
@@ -218,8 +219,13 @@ final class DownloadStore: ObservableObject {
                 isDirect: record.isDirect ?? false
             )
             job.restoreDownloadState(segmentURLs: record.segmentURLs, retryURLs: record.retryURLs)
-            if let path = record.outputPath, FileManager.default.fileExists(atPath: path) {
-                job.markRestoredFinished(outputPath: path, duration: record.duration)
+            if let rawPath = record.outputPath {
+                if let resolved = Self.resolveOutputPath(rawPath) {
+                    job.markRestoredFinished(outputPath: resolved, duration: record.duration, processingSummary: record.processingSummary)
+                } else {
+                    let restoredPhase: DownloadPhase = record.phase == .cancelled ? .cancelled : (record.phase == .failed ? .failed : .paused)
+                    job.markRestored(outputPath: nil, duration: record.duration, phase: restoredPhase)
+                }
             } else {
                 let restoredPhase: DownloadPhase = record.phase == .cancelled ? .cancelled : (record.phase == .failed ? .failed : .paused)
                 job.markRestored(outputPath: nil, duration: record.duration, phase: restoredPhase)
@@ -228,5 +234,17 @@ final class DownloadStore: ObservableObject {
             observe(job)
             return job
         }
+    }
+
+    /// 兼容迁移前记录的旧路径（Documents/Downloads/xxx.mp4 已搬到 Documents/xxx.mp4）。
+    private static func resolveOutputPath(_ rawPath: String) -> String? {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: rawPath) { return rawPath }
+        let name = (rawPath as NSString).lastPathComponent
+        guard !name.isEmpty else { return nil }
+        for candidate in [Paths.documents.appendingPathComponent(name), Paths.legacyDownloads.appendingPathComponent(name)] {
+            if fm.fileExists(atPath: candidate.path) { return candidate.path }
+        }
+        return nil
     }
 }

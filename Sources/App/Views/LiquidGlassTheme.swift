@@ -8,25 +8,30 @@ struct LiquidGlassBackground: View {
 
     var body: some View {
         ZStack {
-            Color(uiColor: .systemGroupedBackground)
+            // 纯连续渐变打底：不用大半径 Circle.blur（其离屏阴影矩形边界会在滚屏时露出方块接缝）。
             LinearGradient(
-                colors: colorScheme == .dark
-                    ? [Color(red: 0.06, green: 0.08, blue: 0.16), Color(red: 0.02, green: 0.02, blue: 0.05)]
-                    : [Color(red: 0.90, green: 0.95, blue: 1.0), Color(red: 0.98, green: 0.94, blue: 1.0)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                stops: [
+                    .init(color: Color(red: 0.82, green: 0.90, blue: 1.00).opacity(colorScheme == .dark ? 0.26 : 1), location: 0.0),
+                    .init(color: Color(red: 0.91, green: 0.93, blue: 0.99).opacity(colorScheme == .dark ? 0.16 : 1), location: 0.42),
+                    .init(color: Color(red: 0.96, green: 0.91, blue: 0.98).opacity(colorScheme == .dark ? 0.12 : 1), location: 1.0)
+                ],
+                startPoint: UnitPoint(x: 0.15, y: 0.0),
+                endPoint: UnitPoint(x: 0.85, y: 1.0)
             )
-            Circle()
-                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.18))
-                .frame(width: 300, height: 300)
-                .blur(radius: 75)
-                .offset(x: -130, y: -270)
-            Circle()
-                .fill(Color.purple.opacity(colorScheme == .dark ? 0.20 : 0.12))
-                .frame(width: 280, height: 280)
-                .blur(radius: 85)
-                .offset(x: 150, y: 220)
+            RadialGradient(
+                gradient: Gradient(colors: [Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.14), Color.accentColor.opacity(0)]),
+                center: UnitPoint(x: 0.08, y: 0.12),
+                startRadius: 10,
+                endRadius: 420
+            )
+            RadialGradient(
+                gradient: Gradient(colors: [Color.purple.opacity(colorScheme == .dark ? 0.12 : 0.09), Color.purple.opacity(0)]),
+                center: UnitPoint(x: 0.92, y: 0.88),
+                startRadius: 10,
+                endRadius: 460
+            )
         }
+        .background(Color(uiColor: .systemBackground))
         .ignoresSafeArea()
     }
 }
@@ -36,15 +41,13 @@ extension View {
         background(LiquidGlassBackground())
     }
 
-    /// iOS 16 起移除 List 的默认不透明底；iOS 15 保留兼容并仍使用玻璃行背景。
+    /// 只让 List/Form 背景透明以露出外层唯一的 liquidGlassScene，绝不在 List 内部再画一层渐变（避免色块错位接缝）。
     @ViewBuilder
     func liquidGlassListScene() -> some View {
         if #available(iOS 16.0, *) {
-            self
-                .scrollContentBackground(.hidden)
-                .background(LiquidGlassBackground())
+            self.scrollContentBackground(.hidden)
         } else {
-            self.background(LiquidGlassBackground())
+            self.background(Color.clear)
         }
     }
 }

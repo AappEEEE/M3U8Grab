@@ -64,7 +64,6 @@ struct SniffedPanelSheet: View {
                  }
              }
              .navigationTitle("已嗅探 \(sniffer.streams.count) 个资源")
-             .liquidGlassScene()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -93,6 +92,7 @@ struct SniffedPanelSheet: View {
             }
         }
         .navigationViewStyle(.stack)
+        .liquidGlassScene()
     }
 
     @MainActor

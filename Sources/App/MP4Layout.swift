@@ -75,7 +75,16 @@ enum NativeMP4Layout {
         let stbl = try track.sampleTable(mdatPayloadOffset: payloadOffset)
         let minf = box("minf", mediaHeader + dinf + stbl)
         let mdia = box("mdia", fullBox("mdhd", 0, 0, mdhd) + fullBox("hdlr", 0, 0, hdlr) + minf)
-        return box("trak", fullBox("tkhd", 0, 7, tkhd) + mdia)
+        var editBoxes = Data()
+        let shift = track.compositionPresentationShift
+        if shift > 0, shift <= Int64(Int32.max) {
+            let segmentDuration = (UInt64(track.totalDuration - shift) * UInt64(movieTimescale) + UInt64(track.timescale) / 2) / UInt64(track.timescale)
+            var elst = be32(1)
+            elst.append(be32(UInt32(segmentDuration)))
+            elst.append(be32(UInt32(shift)))
+            editBoxes = box("edts", fullBox("elst", 0, 0, elst))
+        }
+        return box("trak", fullBox("tkhd", 0, 7, tkhd) + editBoxes + mdia)
     }
 }
 

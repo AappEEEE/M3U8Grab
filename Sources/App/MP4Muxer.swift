@@ -124,6 +124,13 @@ final class MP4SampleWriter {
 
     var totalDuration: Int64 { samples.reduce(0) { $0 + Int64($1.duration) } }
 
+    /// 与 ctts v0 中使用的非负平移保持一致：配合 elst(media_time) 消除 B 帧起始偏移。
+    var compositionPresentationShift: Int64 {
+        guard samples.contains(where: { $0.offsetDelta != 0 }) else { return 0 }
+        let shift = samples.reduce(Int64(0)) { min($0, Int64($1.offsetDelta)) }
+        return max(Int64(0), -shift)
+    }
+
     func closeTemporaryFile() throws {
         do { try handle.synchronize(); try handle.close() } catch { throw NativeMuxError.io(error.localizedDescription) }
     }

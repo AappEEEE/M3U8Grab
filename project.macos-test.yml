@@ -1,0 +1,45 @@
+name: MP4PipelineRegression
+
+options:
+  bundleIdPrefix: com.m3u8grab.tests
+  deploymentTarget:
+    macOS: "13.0"
+
+packages:
+  ffmpegkit:
+    url: https://github.com/jaywcjlove/ffmpeg-kit
+    from: "1.7.0"
+
+targets:
+  MP4PipelineRegression:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/App/MP4Converter.swift
+      - path: Sources/App/MP4Layout.swift
+      - path: Sources/App/MP4Muxer.swift
+      - path: Sources/App/TSDemuxer.swift
+      - path: Sources/App/Remuxer.swift
+      - path: Sources/App/Utilities.swift
+      - path: tools/MP4PipelineRegression.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.m3u8grab.tests.pipeline
+        SWIFT_VERSION: "5.0"
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        OTHER_SWIFT_FLAGS: "$(inherited) -parse-as-library"
+        OTHER_LDFLAGS: "$(inherited) -ObjC"
+        DEAD_CODE_STRIPPING: "NO"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path @executable_path/PackageFrameworks @executable_path/Frameworks @loader_path/PackageFrameworks"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - package: ffmpegkit
+        product: ffmpegkit
+
+schemes:
+  MP4PipelineRegression:
+    build:
+      targets:
+        MP4PipelineRegression: all

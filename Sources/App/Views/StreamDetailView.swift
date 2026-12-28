@@ -38,10 +38,21 @@ struct StreamDetailView: View {
                 .padding(.vertical, 2)
 
                 HStack {
+                    if stream.kind == .hls && !isLoadingPlaylist {
+                        Button {
+                            Task {
+                                let outcome = await StreamActions.quickDownload(stream, sniffer: sniffer, store: store)
+                                store.toast = outcome.message
+                            }
+                        } label: {
+                            Label("一键下载", systemImage: "bolt.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                     Button {
                         showPlayer = true
                     } label: {
-                        Label("预览播放", systemImage: "play.circle")
+                        Label("预览", systemImage: "play.circle")
                     }
                     .buttonStyle(.bordered)
 
@@ -58,7 +69,7 @@ struct StreamDetailView: View {
                     copyToPasteboard(curlCommand())
                     store.toast = "已复制 curl 命令（含 Referer）"
                 } label: {
-                    Label("复制 curl 命令", systemImage: "terminal")
+                    Label("复制 curl", systemImage: "terminal")
                         .font(.footnote)
                 }
              }
@@ -203,6 +214,7 @@ struct StreamDetailView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .liquidGlassListScene()
         .navigationTitle("流详情")
         .navigationBarTitleDisplayMode(.inline)
         .task {

@@ -50,7 +50,6 @@ struct RootView: View {
                 .tag(3)
          }
          .accentColor(.accentColor)
-         .liquidGlassScene()
          .overlay(alignment: .top) {
             if let hint = clipboardHint {
                 clipboardBanner(url: hint)

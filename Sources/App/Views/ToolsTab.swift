@@ -61,7 +61,7 @@ struct ToolsTab: View {
                 } header: {
                     Text("导出")
                 } footer: {
-                    Text("路径：文件 › 我的 iPhone › M3U8 Grab › Downloads")
+                    Text("路径：文件 › 我的 iPhone › M3U8 Grab（视频直接保存在根目录；点「本地文件」可预览并导出到任意位置）")
                 }
 
                 Section("下载设置") {
@@ -201,6 +201,7 @@ struct ToolsTab: View {
                 }
             }
             .navigationTitle("工具")
+            .liquidGlassListScene()
             .onAppear {
                 refreshFiles()
                 liveActivityController.refreshAvailability()
@@ -221,14 +222,20 @@ struct ToolsTab: View {
             }
         }
         .navigationViewStyle(.stack)
+        .liquidGlassScene()
     }
 
     private func refreshFiles() {
-        let files = (try? FileManager.default.contentsOfDirectory(
+        Paths.migrateLegacyStorageIfNeeded()
+        let entries = (try? FileManager.default.contentsOfDirectory(
             at: Paths.downloads,
-            includingPropertiesForKeys: [.fileSizeKey],
+            includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         )) ?? []
+        let files = entries.filter { url in
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            return !isDir && url.lastPathComponent != "state.json"
+        }
         fileCount = files.count
         totalSize = files.reduce(Int64(0)) { partial, url in
             partial + FileManager.default.fileSize(at: url)

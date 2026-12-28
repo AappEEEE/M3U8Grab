@@ -116,7 +116,7 @@ enum OutputFormat: String, CaseIterable, Identifiable, Codable {
 
     var detail: String {
         switch self {
-        case .mp4: return "合并后无损转封装为 MP4，可直接进相册 / 播放器"
+        case .mp4: return "多引擎自动转封装为系统确认可播的 MP4（优先无损流拷贝，必要时转音轨或重编码），可直接播放 / 存相册"
         case .ts: return "只合并分片，保留原始 MPEG-TS，不做转封装"
         }
     }
