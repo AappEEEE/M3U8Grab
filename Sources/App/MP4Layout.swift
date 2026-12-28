@@ -30,13 +30,13 @@ enum NativeMP4Layout {
         var runningOffset = payloadOffset
         for track in tracks {
             let duration = (UInt64(max(0, track.totalDuration)) * UInt64(movieTimescale) + UInt64(track.timescale) / 2) / UInt64(track.timescale)
-            body.append(try trak(track, movieDuration: duration, payloadOffset: runningOffset))
+            body.append(try trak(track, movieTimescale: movieTimescale, movieDuration: duration, payloadOffset: runningOffset))
             runningOffset += track.payloadBytes
         }
         return box("moov", body)
     }
 
-    private static func trak(_ track: MP4SampleWriter, movieDuration: UInt64, payloadOffset: UInt64) throws -> Data {
+    private static func trak(_ track: MP4SampleWriter, movieTimescale: UInt32, movieDuration: UInt64, payloadOffset: UInt64) throws -> Data {
         guard movieDuration <= UInt64(UInt32.max), track.totalDuration <= Int64(UInt32.max) else { throw NativeMuxError.outputTooLarge }
         let isVideo = track.handler == "vide"
         let width: Int
@@ -78,7 +78,10 @@ enum NativeMP4Layout {
         var editBoxes = Data()
         let shift = track.compositionPresentationShift
         if shift > 0, shift <= Int64(Int32.max) {
-            let segmentDuration = (UInt64(track.totalDuration - shift) * UInt64(movieTimescale) + UInt64(track.timescale) / 2) / UInt64(track.timescale)
+            let totalUnits: UInt64 = UInt64(max(Int64(0), track.totalDuration - shift))
+            let scale = UInt64(track.timescale)
+            let numerator: UInt64 = totalUnits * UInt64(movieTimescale)
+            let segmentDuration: UInt64 = (numerator + scale / 2) / scale
             var elst = be32(1)
             elst.append(be32(UInt32(segmentDuration)))
             elst.append(be32(UInt32(shift)))
