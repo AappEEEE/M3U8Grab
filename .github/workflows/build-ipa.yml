@@ -21,8 +21,6 @@ jobs:
     # 本项目产出未签名 IPA，x86_64 构建机同样可以交叉编译 iOS arm64。
     runs-on: macos-26-intel
     timeout-minutes: 40
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
 
     steps:
       - name: Checkout
@@ -34,9 +32,19 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Install XcodeGen
+      - name: Install XcodeGen (prebuilt)
         run: |
-          brew install xcodegen
+          set -euo pipefail
+          mkdir -p /tmp/xcodegen-pkg
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 90 \
+            -o /tmp/xcodegen-pkg/xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen-pkg/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q -o /tmp/xcodegen-pkg/xcodegen.zip -d /tmp/xcodegen-pkg
+          sudo mkdir -p /usr/local/share/xcodegen
+          sudo cp -f /tmp/xcodegen-pkg/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          sudo cp -Rf /tmp/xcodegen-pkg/xcodegen/share/xcodegen/. /usr/local/share/xcodegen/
+          sudo chmod +x /usr/local/bin/xcodegen
           xcodegen --version
 
       - name: Run HLS regression tests
@@ -47,12 +55,37 @@ jobs:
           /tmp/file-merger-regression
           swiftc -parse-as-library Sources/App/MP4Layout.swift Sources/App/MP4Muxer.swift Sources/App/TSDemuxer.swift tools/NativeMuxSmoke.swift -o /tmp/native-mux-smoke
 
-      - name: Run native mux regression
+      - name: Install ffmpeg (prebuilt Intel)
         run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            brew install ffmpeg
+          set -euo pipefail
+          mkdir -p /tmp/ffmpeg-bin
+          # macos-26-intel 无预装 ffmpeg，Homebrew 已不为 Intel 出新 bottle；优先用带 SHA-256 的静态构建，GitHub 镜像兜底。
+          if curl -fsSL --connect-timeout 15 --max-time 90 -o /tmp/ffmpeg-bin/ffmpeg.zip \
+              https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip \
+            && curl -fsSL --connect-timeout 15 --max-time 90 -o /tmp/ffmpeg-bin/ffprobe.zip \
+              https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffprobe.zip \
+            && echo "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e  /tmp/ffmpeg-bin/ffmpeg.zip" | shasum -a 256 -c - \
+            && echo "41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad  /tmp/ffmpeg-bin/ffprobe.zip" | shasum -a 256 -c - \
+            && unzip -q -o /tmp/ffmpeg-bin/ffmpeg.zip -d /tmp/ffmpeg-bin \
+            && unzip -q -o /tmp/ffmpeg-bin/ffprobe.zip -d /tmp/ffmpeg-bin; then
+            echo "installed martin-riedl ffmpeg 9.1"
+          else
+            echo "martin-riedl unavailable, falling back to eugeneware/ffmpeg-static"
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 90 \
+              https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz \
+              | gzip -dc > /tmp/ffmpeg-bin/ffmpeg
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 90 \
+              https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-x64.gz \
+              | gzip -dc > /tmp/ffmpeg-bin/ffprobe
           fi
-          bash tools/native_mux_regression.sh /tmp/native-mux-smoke
+          chmod +x /tmp/ffmpeg-bin/ffmpeg /tmp/ffmpeg-bin/ffprobe
+          echo "/tmp/ffmpeg-bin" >> "$GITHUB_PATH"
+          export PATH="/tmp/ffmpeg-bin:$PATH"
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Run native mux regression
+        run: bash tools/native_mux_regression.sh /tmp/native-mux-smoke
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
@@ -129,6 +162,7 @@ jobs:
           pathlib.Path('version.env').write_text(f'APP_VERSION={version}\nAPP_BUILD={build}\n', encoding='utf-8')
           PY
           cat version.env >> "$GITHUB_ENV"
+          set -a; . ./version.env; set +a
           rm -rf Payload M3U8Grab.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/M3U8Grab.app

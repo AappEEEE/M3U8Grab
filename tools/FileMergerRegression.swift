@@ -17,11 +17,13 @@ struct FileMergerRegression {
         try secondBytes.write(to: second)
 
         try FileMerger.merge(files: [first, second], into: output)
-        precondition(try Data(contentsOf: output) == firstBytes + secondBytes)
+        let mergedFirst = try Data(contentsOf: output)
+        precondition(mergedFirst == firstBytes + secondBytes)
 
         try Data("old".utf8).write(to: output)
         try FileMerger.merge(files: [second, first], into: output)
-        precondition(try Data(contentsOf: output) == secondBytes + firstBytes)
+        let mergedSecond = try Data(contentsOf: output)
+        precondition(mergedSecond == secondBytes + firstBytes)
 
         let failedOutput = directory.appendingPathComponent("failed.ts")
         do {
