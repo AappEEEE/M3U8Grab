@@ -72,7 +72,20 @@ final class DownloadStore: ObservableObject {
         }
     }
 
+    func convertToMP4(_ job: DownloadJob) {
+        guard job.canConvertToMP4 else { return }
+        job.convertRetainedTS()
+        persist()
+    }
+
     func remove(_ job: DownloadJob, deleteFile: Bool = true) {
+        if job.isConverting {
+            job.cancelConversion()
+            job.onFinish = { [weak self] finished in
+                DispatchQueue.main.async { self?.remove(finished, deleteFile: deleteFile) }
+            }
+            return
+        }
         // 活动任务自行等待在途请求/合并退出后清理，避免删除仍在写入的目录。
         if job.phase != .finished { job.cancel() }
         if deleteFile, let url = job.outputURL { try? FileManager.default.removeItem(at: url) }
@@ -82,7 +95,7 @@ final class DownloadStore: ObservableObject {
     }
 
     func clearFinished() {
-        for job in jobs.filter({ $0.phase == .finished }) { remove(job, deleteFile: false) }
+        for job in jobs.filter({ $0.phase == .finished && !$0.isConverting }) { remove(job, deleteFile: false) }
     }
 
     func saveToPhotos(_ job: DownloadJob) { job.saveToPhotoLibrary() }

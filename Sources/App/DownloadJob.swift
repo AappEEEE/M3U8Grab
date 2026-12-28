@@ -30,10 +30,14 @@ final class DownloadJob: ObservableObject, Identifiable {
     @Published private(set) var currentSpeed: Double = 0
     @Published private(set) var etaSeconds: TimeInterval?
     @Published private(set) var isStopping = false
+    @Published private(set) var processingSummary: String?
+    @Published private(set) var isConverting = false
+    @Published private(set) var conversionProgress: Double?
 
     var onFinish: ((DownloadJob) -> Void)?
     private let keys = KeyCache()
     private var task: Task<Void, Never>?
+    private var conversionTask: Task<Void, Never>?
     private var speedTask: Task<Void, Never>?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private let workspace: URL
@@ -91,6 +95,10 @@ final class DownloadJob: ObservableObject, Identifiable {
         return parts.isEmpty ? statusText : parts.joined(separator: " · ")
     }
     var completedSegmentCount: Int { completedSegments }
+    var canConvertToMP4: Bool {
+        !isDirect && format == .mp4 && phase == .finished && !isConverting
+            && outputURL?.pathExtension.lowercased() == "ts"
+    }
 
     func start() {
         guard task == nil, phase == .queued else { return }
@@ -141,6 +149,73 @@ final class DownloadJob: ObservableObject, Identifiable {
                 onFinish?(self)
             } catch { errorText = error.localizedDescription }
         }
+    }
+
+    /// v1.5.0 以前封装失败的任务会留下 assembled.ts。这个入口只读取已经交付的本地文件，
+    /// 不需要源站仍可访问，也不会重新下载；成功后以新的 MP4 替换旧的 TS。
+    func convertRetainedTS() {
+        guard canConvertToMP4, let source = outputURL else { return }
+        isConverting = true
+        conversionProgress = 0
+        errorText = nil
+        processingSummary = nil
+        let previousStatus = statusText
+        conversionTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isConverting = false
+                self.conversionProgress = nil
+                self.conversionTask = nil
+                self.onFinish?(self)
+            }
+            let temporary = Paths.downloads.appendingPathComponent(".m3u8grab-convert-\(UUID().uuidString).mp4")
+            do {
+                self.statusText = "正在直接读取保留的 TS 并生成 MP4…"
+                do {
+                    let report = try await Self.nativeMux(segments: [source], output: temporary) { [weak self] fraction in
+                        Task { @MainActor [weak self] in self?.updateConversionProgress(fraction) }
+                    }
+                    self.processingSummary = "原生直封装 · \(report.videoCodec)\(report.audioCodec.map { " + \($0)" } ?? "") · 未重新编码"
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    self.updateConversionProgress(0.5)
+                    self.statusText = "原生解析失败，正在用系统解码器兼容转换…"
+                    try? FileManager.default.removeItem(at: temporary)
+                    try await Self.legacyRemux(input: source, output: temporary)
+                    self.processingSummary = "系统兼容转封装 · 未重新编码"
+                }
+                try Task.checkCancellation()
+                let destination = uniqueFileURL(directory: Paths.downloads, baseName: self.title, pathExtension: "mp4")
+                try FileManager.default.moveItem(at: temporary, to: destination)
+                self.outputURL = destination
+                self.savedToPhotos = false
+                self.conversionProgress = 1
+                self.progress = 1
+                self.statusText = "已转为 MP4 · \(formatBytes(FileManager.default.fileSize(at: destination)))"
+                self.errorText = nil
+                try? FileManager.default.removeItem(at: source)
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                self.outputURL = source
+                self.statusText = previousStatus
+                if !Task.isCancelled {
+                    self.errorText = "已保留原 TS，转换 MP4 失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func cancelConversion() {
+        conversionTask?.cancel()
+    }
+
+    private func updateConversionProgress(_ fraction: Double) {
+        guard isConverting else { return }
+        conversionProgress = fraction
+        progress = 0.05 + 0.94 * fraction
+        statusText = "直接封装 MP4 · \(Int((fraction * 100).rounded()))%"
     }
 
     private func run() async {
@@ -414,20 +489,98 @@ final class DownloadJob: ObservableObject, Identifiable {
             try await Task.detached(priority: .userInitiated) { try FileMerger.merge(files: mergeFiles, into: target) }.value
             return target
         }
-        let ts = workspace.appendingPathComponent("assembled.ts")
-        try await Task.detached(priority: .userInitiated) { try FileMerger.merge(files: files, into: ts) }.value
-        try Task.checkCancellation()
-        guard format == .mp4 else { return ts }
-        statusText = "无损转封装为 MP4…"
         let mp4 = workspace.appendingPathComponent("assembled.mp4")
+        if format == .mp4 {
+            statusText = "原生直封装 MP4 · 无需合并 TS…"
+            progress = 0.88
+            processingSummary = nil
+            errorText = nil
+            var engineError: Error?
+            do {
+                let report = try await Self.nativeMux(segments: files, output: mp4) { [weak self] fraction in
+                    Task { @MainActor [weak self] in self?.updateMuxProgress(fraction) }
+                }
+                try Task.checkCancellation()
+                let audio = report.audioCodec.map { " + \($0)" } ?? "（无音轨）"
+                processingSummary = "原生直封装 · \(report.videoCodec)\(audio) · 未重新编码"
+                return mp4
+            } catch is CancellationError {
+                try? FileManager.default.removeItem(at: mp4)
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                try? FileManager.default.removeItem(at: mp4)
+                engineError = error
+                statusText = "正在使用兼容引擎（已保留的分片不会丢失）…"
+            }
+
+            // 兼容路径：先拼 TS，再交给 AVFoundation。原生直封装不支持或分片异常时继续可用。
+            let ts = workspace.appendingPathComponent("assembled.ts")
+            do {
+                try await Self.merge(files: files, into: ts)
+                try Task.checkCancellation()
+                statusText = "兼容引擎：无损转封装为 MP4…"
+                try await Self.legacyRemux(input: ts, output: mp4)
+                try Task.checkCancellation()
+                processingSummary = "系统兼容转封装 · 未重新编码"
+                errorText = nil
+                return mp4
+            } catch is CancellationError {
+                try? FileManager.default.removeItem(at: mp4)
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                try? FileManager.default.removeItem(at: mp4)
+                let nativeReason = engineError?.localizedDescription ?? "未执行"
+                errorText = "MP4 转封装未成功，已保留完整 TS：直封装：\(nativeReason)；兼容封装：\(error.localizedDescription)"
+                statusText = "已保留完整 TS，可稍后重试转 MP4"
+                processingSummary = "MPEG-TS 原样保留"
+                return ts
+            }
+        }
+        let ts = workspace.appendingPathComponent("assembled.ts")
         do {
-            try await Task.detached(priority: .userInitiated) { try Remuxer.remuxToMP4(input: ts, output: mp4) }.value
-            return mp4
-        } catch {
-            try Task.checkCancellation()
-            try? FileManager.default.removeItem(at: mp4)
-            errorText = "MP4 转封装未成功，已保留完整 TS：\(error.localizedDescription)"
+            try await Self.merge(files: files, into: ts)
+            processingSummary = "MPEG-TS 原样合并"
             return ts
+        } catch {
+            throw error
+        }
+    }
+
+    private func updateMuxProgress(_ fraction: Double) {
+        guard phase == .merging else { return }
+        progress = 0.88 + 0.10 * fraction
+        statusText = "原生直封装 MP4 · \(Int((fraction * 100).rounded()))%"
+    }
+
+    /// Task.detached 不继承取消状态；显式桥接，避免暂停/取消后后台仍写成品。
+    private nonisolated static func merge(files: [URL], into output: URL) async throws {
+        let work = Task.detached(priority: .userInitiated) { try FileMerger.merge(files: files, into: output) }
+        do {
+            try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+            try Task.checkCancellation()
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: output)
+            throw CancellationError()
+        }
+    }
+
+    private nonisolated static func nativeMux(segments: [URL], output: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> NativeMuxReport {
+        let work = Task.detached(priority: .userInitiated) {
+            try NativeMP4Muxer.mux(segments: segments, to: output, progress: progress)
+        }
+        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+    }
+
+    private nonisolated static func legacyRemux(input: URL, output: URL) async throws {
+        let work = Task.detached(priority: .userInitiated) { try Remuxer.remuxToMP4(input: input, output: output) }
+        do {
+            try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+            try Task.checkCancellation()
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: output)
+            throw CancellationError()
         }
     }
 

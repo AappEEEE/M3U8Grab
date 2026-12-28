@@ -272,9 +272,15 @@ struct JobDetailSheet: View {
                     labeled("状态", job.phase.displayName)
                     if job.duration > 0 { labeled("时长", formatDuration(job.duration)) }
                     if job.totalSegments > 0 { labeled("分片", "\(job.completedSegmentCount)/\(job.totalSegments)") }
+                    if let summary = job.processingSummary { labeled("封装", summary) }
                     if job.phase.isActive || job.phase == .paused || job.phase == .failed {
                         labeled("进度", String(format: "%.1f%%", job.progress * 100))
                         ProgressView(value: job.progress).progressViewStyle(.linear)
+                    }
+                    if job.isConverting {
+                        let fraction = job.conversionProgress ?? 0
+                        labeled("转换为 MP4", String(format: "%.0f%% · 未重新编码", fraction * 100))
+                        ProgressView(value: fraction).progressViewStyle(.linear)
                     }
                     labeled("详情", job.statusText)
                     if job.phase == .downloading {
@@ -300,12 +306,17 @@ struct JobDetailSheet: View {
                         }
                     }
                     if job.phase == .finished, let url = job.outputURL {
-                        Button { share = SharedFile(url: url) } label: { Label("分享 / 导出", systemImage: "square.and.arrow.up") }
-                        Button { store.saveToPhotos(job) } label: { Label(job.savedToPhotos ? "已保存到相册" : "保存到相册", systemImage: "photo.on.rectangle") }.disabled(job.savedToPhotos)
+                        if job.canConvertToMP4 {
+                            Button { store.convertToMP4(job) } label: { Label("从保留的 TS 转换为 MP4", systemImage: "film") }
+                        }
+                        if !job.isConverting {
+                            Button { share = SharedFile(url: url) } label: { Label("分享 / 导出", systemImage: "square.and.arrow.up") }
+                            Button { store.saveToPhotos(job) } label: { Label(job.savedToPhotos ? "已保存到相册" : "保存到相册", systemImage: "photo.on.rectangle") }.disabled(job.savedToPhotos)
+                        }
                         Button { openFolderInFiles(Paths.downloads) } label: { Label("在「文件」中查看", systemImage: "folder") }
                     }
                     Button(role: .destructive) { store.remove(job, deleteFile: true); dismiss() } label: { Label("删除任务与文件", systemImage: "trash") }
-                        .disabled(job.isStopping)
+                        .disabled(job.isStopping || job.isConverting)
                 }
             }
             .listStyle(.insetGrouped).navigationTitle("任务详情").navigationBarTitleDisplayMode(.inline)

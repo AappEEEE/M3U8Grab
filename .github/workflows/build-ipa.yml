@@ -40,6 +40,7 @@ jobs:
         run: |
           swiftc Sources/App/HLSPlaylist.swift tools/HLSRegression.swift -o /tmp/hls-regression
           /tmp/hls-regression
+          swiftc -parse-as-library Sources/App/MP4Layout.swift Sources/App/MP4Muxer.swift Sources/App/TSDemuxer.swift tools/NativeMuxSmoke.swift -o /tmp/native-mux-smoke
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
@@ -133,13 +134,12 @@ jobs:
           TITLE="M3U8 Grab v${APP_VERSION} (build ${APP_BUILD}) · #${GITHUB_RUN_NUMBER}"
           NOTES=$(cat <<EOF
           ## v${APP_VERSION} · build ${APP_BUILD} · 构建 #${GITHUB_RUN_NUMBER}
-          - Liquid Glass 观感：地址栏、底部工具条、提示条为悬浮玻璃质感，资源球带高光与描边。
-          - 内置浏览器右下角「资源球」：发现资源后自动出现，可拖动、点开批量下载，位置会记住。
-          - 书签小工具（bookmarklet）：不装扩展、在 LiveContainer 里也能在系统 Safari 抓地址，复制后回 App 自动识别剪贴板。
-          - 嗅探列表支持搜索与「全部 / M3U8 / 直链」筛选；识别 DASH（.mpd）与音频直链。
-          - 直链（mp4/mp3/m4a 等）可直接下载，支持暂停、续传、速度与剩余时间。
-          - 详情页可一键复制带 Referer / UA 的 curl 命令。
-          - 嗅探扩展扩容：m3u、mpd、mp3、m4a、aac、ogg、wav、opus 等。
+          - 修复 MP4 转封装后没有可用音视频轨：H.264 + AAC-LC 的 MPEG-TS 可直接封装为 MP4，保留视频和音频，不再只依赖系统播放器识别。
+          - 原生直封装不先合并完整 TS、不重新编码，分片直接读取并写入 samples 与 MP4；B 帧按解码顺序写表、按显示时间播放。
+          - 原生引擎不适用的分片/编码自动回退到原有系统转封装；仍失败时保留完整 TS。
+          - 旧任务留下的 assembled.ts 可在任务详情点「从保留的 TS 转换为 MP4」，不必重新下载或回到源站。
+          - 转换期间显示进度，可在清理列表时安全取消；封装成功后保留 MP4 并替换旧 TS。
+          - 保留实时编码参数更准确；旧 Release 与历史安装包不变。
 
           此 IPA 未签名。Sideloadly/AltStore/SideStore 等安装工具需要个人 Apple ID 或签名证书；TrollStore 按其适用系统和安装流程操作。
           下载资产：M3U8Grab.ipa；校验文件：sha256.txt。
