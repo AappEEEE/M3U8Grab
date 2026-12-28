@@ -218,13 +218,15 @@ enum EmbeddedFFmpeg {
             "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", url.path
         ])
         guard session.getReturnCode()?.isValueSuccess() == true else { return nil }
-        let lines = session.getLogs()
-            .map { $0.getMessage() }
-            .joined()
-            .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        return lines.last
+        // 同时参考 getOutput 与 getLogs，严格只接受纯标识符（排除 "Statistics: ..." 等内部日志）。
+        let rawText = session.getOutput() + "\n" + session.getLogs().map { log in log.getMessage() }.joined()
+        let candidates: [String] = rawText.components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: CharacterSet.whitespaces) }
+            .filter { line in
+                guard !line.isEmpty, line.count <= 32 else { return false }
+                return line.range(of: "^[a-zA-Z0-9_]+$", options: .regularExpression) != nil
+            }
+        return candidates.last
         #else
         return nil
         #endif
@@ -248,9 +250,12 @@ enum EmbeddedFFmpeg {
             "-of", "default=nw=1:nk=1", url.path
         ])
         guard session.getReturnCode()?.isValueSuccess() == true else { return 0 }
-        let raw = session.getLogs().map { $0.getMessage() }.joined()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return Double(raw) ?? 0
+        let rawText = session.getOutput() + "\n" + session.getLogs().map { log in log.getMessage() }.joined()
+        for line in rawText.components(separatedBy: CharacterSet.newlines) {
+            let trimmed = line.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            if let value = Double(trimmed), value.isFinite, value > 0 { return value }
+        }
+        return 0
         #else
         return 0
         #endif
@@ -259,13 +264,13 @@ enum EmbeddedFFmpeg {
     static func selfCheck() -> (ok: Bool, detail: String) {
         #if canImport(ffmpegkit)
         let versionSession = FFmpegKit.executeWithArguments(["-hide_banner", "-version"])
-        let versionMessages: [String] = versionSession.getLogs().map { log in log.getMessage() }
-        let versionJoined: String = versionMessages.joined()
-        let versionFirstLine: String = versionJoined.components(separatedBy: "\n").first ?? ""
-        let versionOutput: String = versionFirstLine.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
-        guard versionSession.getReturnCode()?.isValueSuccess() == true, !versionOutput.isEmpty else {
+        let rawOutput: String = versionSession.getOutput()
+        let lines = rawOutput.components(separatedBy: CharacterSet.newlines).map { $0.trimmingCharacters(in: CharacterSet.whitespaces) }
+        let banner = lines.first(where: { $0.hasPrefix("ffmpeg version") }) ?? (lines.first ?? "")
+        guard versionSession.getReturnCode()?.isValueSuccess() == true, !banner.isEmpty else {
             return (false, "ffmpeg -version 未返回成功（returnCode=\(String(describing: versionSession.getReturnCode()))）")
         }
+        let versionOutput = banner
         let encoders = availableEncoders
         let hasAAC = encoders.contains("aac")
         return (hasAAC, "\(versionOutput)；aac=\(hasAAC)；可用编码器数=\(encoders.count)")
@@ -402,7 +407,7 @@ enum MP4Converter {
                 }
                 try Task.checkCancellation()
                 progress(0.50, "正在用系统播放器实测封装结果…")
-                if let accepted = await acceptCandidate(nativeTemp, expectVideo: expectVideo, label: "原生直封装") {
+                if await acceptCandidate(nativeTemp, expectVideo: expectVideo, label: "原生直封装") != nil {
                     try FileManager.default.moveItem(at: nativeTemp, to: mp4Output)
                     let codec = EmbeddedFFmpeg.isAvailable ? EmbeddedFFmpeg.codecSummary(for: mp4Output) : report.videoCodec
                     return MP4ConversionOutcome(
