@@ -17,9 +17,9 @@ concurrency:
 jobs:
   build:
     name: Build M3U8Grab (unsigned)
-    # 明确使用 Intel macOS 镜像：默认的 macOS arm64 托管池可能长时间无可用机器。
+    # 使用实测有空闲容量的 Intel macOS 26 托管池（macos-15-intel / macos-13 曾 15 分钟拿不到 runner）。
     # 本项目产出未签名 IPA，x86_64 构建机同样可以交叉编译 iOS arm64。
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 40
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
