@@ -11,23 +11,45 @@ enum FileMerger {
     }
 
     static func merge(files: [URL], into output: URL) throws {
-        try? FileManager.default.removeItem(at: output)
-        guard FileManager.default.createFile(atPath: output.path, contents: nil) else {
+        let manager = FileManager.default
+        let partial = output.appendingPathExtension("partial-\(UUID().uuidString)")
+        try? manager.removeItem(at: partial)
+        var installed = false
+        defer {
+            if !installed { try? manager.removeItem(at: partial) }
+        }
+
+        guard manager.createFile(atPath: partial.path, contents: nil) else {
             throw MergerError.cannotCreateOutput
         }
-        let handle = try FileHandle(forWritingTo: output)
+        let handle = try FileHandle(forWritingTo: partial)
         defer { try? handle.close() }
 
         for file in files {
             // 缺片应阻止交付，而不是静默跳过生成损坏的视频。
             let input = try FileHandle(forReadingFrom: file)
-            while true {
-                let chunk = try input.read(upToCount: 1 << 20) ?? Data()
-                if chunk.isEmpty { break }
-                try handle.write(contentsOf: chunk)
+            do {
+                defer { try? input.close() }
+                while true {
+                    if Task.isCancelled { throw CancellationError() }
+                    let chunk = try input.read(upToCount: 1 << 20) ?? Data()
+                    if chunk.isEmpty { break }
+                    try handle.write(contentsOf: chunk)
+                }
+            } catch {
+                try? handle.close()
+                throw error
             }
-            try? input.close()
         }
+        try handle.close()
+
+        // 只有所有分片写完并关闭后才替换目标，失败时不会留下“完整 TS”的假象。
+        if manager.fileExists(atPath: output.path) {
+            _ = try manager.replaceItemAt(output, withItemAt: partial)
+        } else {
+            try manager.moveItem(at: partial, to: output)
+        }
+        installed = true
     }
 }
 

@@ -61,9 +61,23 @@ struct StreamDetailView: View {
                     Label("复制 curl 命令", systemImage: "terminal")
                         .font(.footnote)
                 }
+             }
+
+            if stream.category != nil || stream.contentType != nil || stream.contentLength != nil
+                || stream.contentDisposition != nil || stream.fileName != nil || stream.acceptRanges != nil
+                || stream.source != nil {
+                Section("嗅探响应") {
+                    if let category = stream.category { infoRow("资源分类", category.rawValue) }
+                    if let value = stream.contentType { infoRow("Content-Type", value) }
+                    if let value = stream.contentLength { infoRow("Content-Length", formatBytes(value)) }
+                    if let value = stream.contentDisposition { infoRow("Content-Disposition", value) }
+                    if let value = stream.fileName { infoRow("文件名", value) }
+                    if let value = stream.acceptRanges { infoRow("断点范围", value) }
+                    if let value = stream.source { infoRow("发现来源", value) }
+                }
             }
 
-            Section("播放列表信息") {
+             Section("播放列表信息") {
                 if stream.kind == .dash {
                     infoRow("类型", "DASH 播放列表（.mpd）")
                     Text("DASH 需要单独的解析与切片合并流程，当前版本暂不支持下载；可以用「复制链接」交给其他工具。")

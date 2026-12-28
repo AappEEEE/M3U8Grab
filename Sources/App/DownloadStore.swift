@@ -10,12 +10,64 @@ final class DownloadStore: ObservableObject {
 
     private let stateURL: URL
     private var persistScheduled = false
-    private var jobObservers: [UUID: AnyCancellable] = [:]
+    private var jobObservers: [UUID: [AnyCancellable]] = [:]
+    private var pendingJobNotifications: Set<UUID> = []
+    private var jobNotificationFlush: DispatchWorkItem?
+    private var isSendingJobNotification = false
 
     private func observe(_ job: DownloadJob) {
-        jobObservers[job.id] = job.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
+        let id = job.id
+        let changes = job.objectWillChange.sink { [weak self] _ in
+            self?.scheduleJobNotification(for: id)
         }
+        let lifecycle = Publishers.CombineLatest(job.$phase, job.$isConverting)
+            .removeDuplicates { previous, current in
+                previous.0 == current.0 && previous.1 == current.1
+            }
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.flushJobNotification(for: id)
+            }
+        jobObservers[id] = [changes, lifecycle]
+    }
+
+    deinit {
+        jobNotificationFlush?.cancel()
+    }
+
+    /// 普通分片/进度通知全店共享一个 100ms 窗口，避免每个任务各自触发整页刷新。
+    private func scheduleJobNotification(for id: UUID) {
+        pendingJobNotifications.insert(id)
+        scheduleJobNotificationFlush()
+    }
+
+    private func scheduleJobNotificationFlush() {
+        guard !pendingJobNotifications.isEmpty, jobNotificationFlush == nil else { return }
+        let flush = DispatchWorkItem { [weak self] in
+            self?.flushJobNotifications()
+        }
+        jobNotificationFlush = flush
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: flush)
+    }
+
+    /// @Published 投影给出转换后的新值；RootView 原有的下一主线程周期读取会看到一致快照。
+    private func flushJobNotification(for id: UUID) {
+        pendingJobNotifications.insert(id)
+        flushJobNotifications()
+    }
+
+    private func flushJobNotifications() {
+        jobNotificationFlush?.cancel()
+        jobNotificationFlush = nil
+        guard !pendingJobNotifications.isEmpty else { return }
+        guard !isSendingJobNotification else {
+            scheduleJobNotificationFlush()
+            return
+        }
+        pendingJobNotifications.removeAll()
+        isSendingJobNotification = true
+        objectWillChange.send()
+        isSendingJobNotification = false
     }
 
     init() {
@@ -91,6 +143,11 @@ final class DownloadStore: ObservableObject {
         if deleteFile, let url = job.outputURL { try? FileManager.default.removeItem(at: url) }
         jobs.removeAll { $0.id == job.id }
         jobObservers.removeValue(forKey: job.id)
+        pendingJobNotifications.remove(job.id)
+        if pendingJobNotifications.isEmpty {
+            jobNotificationFlush?.cancel()
+            jobNotificationFlush = nil
+        }
         persist()
     }
 
@@ -99,7 +156,7 @@ final class DownloadStore: ObservableObject {
     }
 
     func saveToPhotos(_ job: DownloadJob) { job.saveToPhotoLibrary() }
-    var activeCount: Int { jobs.filter(\.isActive).count }
+    var activeCount: Int { jobs.filter { $0.isActive || $0.isConverting }.count }
     var finishedCount: Int { jobs.filter { $0.phase == .finished }.count }
     /// 所有进行中任务之和，用于列表头部展示总体速度。
     var totalSpeed: Double { jobs.reduce(0) { $0 + ($1.isActive ? $1.currentSpeed : 0) } }

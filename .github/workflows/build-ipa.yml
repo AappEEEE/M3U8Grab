@@ -21,6 +21,8 @@ jobs:
     # 本项目产出未签名 IPA，x86_64 构建机同样可以交叉编译 iOS arm64。
     runs-on: macos-15-intel
     timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
 
     steps:
       - name: Checkout
@@ -34,7 +36,6 @@ jobs:
 
       - name: Install XcodeGen
         run: |
-          brew update >/dev/null 2>&1 || true
           brew install xcodegen
           xcodegen --version
 
@@ -42,10 +43,28 @@ jobs:
         run: |
           swiftc Sources/App/HLSPlaylist.swift tools/HLSRegression.swift -o /tmp/hls-regression
           /tmp/hls-regression
+          swiftc -parse-as-library Sources/App/Remuxer.swift tools/FileMergerRegression.swift -o /tmp/file-merger-regression
+          /tmp/file-merger-regression
           swiftc -parse-as-library Sources/App/MP4Layout.swift Sources/App/MP4Muxer.swift Sources/App/TSDemuxer.swift tools/NativeMuxSmoke.swift -o /tmp/native-mux-smoke
+
+      - name: Run native mux regression
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            brew install ffmpeg
+          fi
+          bash tools/native_mux_regression.sh /tmp/native-mux-smoke
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
+
+      - name: Validate generated targets and sniffer
+        run: |
+          test -f M3U8Grab.xcodeproj/project.pbxproj
+          grep -q 'M3U8GrabDownloadWidget' M3U8Grab.xcodeproj/project.pbxproj
+          grep -q 'M3U8GrabSafari' M3U8Grab.xcodeproj/project.pbxproj
+          node --check Sources/App/Resources/injected.js
+          node tools/sniffer_detection_regression.js
+          node tools/sniffer_hook_regression.js
 
       - name: Validate extension resources
         run: |
@@ -91,19 +110,22 @@ jobs:
           import json, os, pathlib, plistlib
           app = pathlib.Path(os.environ['APP'])
           extension = app / 'PlugIns/M3U8GrabSafari.appex'
+          widget = app / 'PlugIns/M3U8GrabDownloadWidget.appex'
           infos = []
-          for bundle in (app, extension):
+          for bundle in (app, extension, widget):
               with (bundle / 'Info.plist').open('rb') as file:
                   infos.append(plistlib.load(file))
-          app_info, ext_info = infos
+          app_info, ext_info, widget_info = infos
           version = app_info['CFBundleShortVersionString']
           build = str(app_info['CFBundleVersion'])
           assert version == ext_info['CFBundleShortVersionString'], (version, ext_info)
           assert build == str(ext_info['CFBundleVersion']), (build, ext_info)
+          assert version == widget_info['CFBundleShortVersionString'], (version, widget_info)
+          assert build == str(widget_info['CFBundleVersion']), (build, widget_info)
           with (extension / 'manifest.json').open() as file:
               manifest_version = json.load(file)['version']
           assert manifest_version == version, (manifest_version, version)
-          print(f'App + Safari extension: {version} ({build}); root manifest: {manifest_version}')
+          print(f'App + Safari + Widget: {version} ({build}); root manifest: {manifest_version}')
           pathlib.Path('version.env').write_text(f'APP_VERSION={version}\nAPP_BUILD={build}\n', encoding='utf-8')
           PY
           cat version.env >> "$GITHUB_ENV"
@@ -113,6 +135,11 @@ jobs:
           zip -qry M3U8Grab.ipa Payload
           ls -lh M3U8Grab.ipa
           shasum -a 256 M3U8Grab.ipa | tee sha256.txt
+          python3 tools/validate_ipa.py M3U8Grab.ipa \
+            --sha256-file sha256.txt \
+            --expected-version "$APP_VERSION" \
+            --expected-build "$APP_BUILD" \
+            --require-live-activity
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -136,12 +163,13 @@ jobs:
           TITLE="M3U8 Grab v${APP_VERSION} (build ${APP_BUILD}) · #${GITHUB_RUN_NUMBER}"
           NOTES=$(cat <<EOF
           ## v${APP_VERSION} · build ${APP_BUILD} · 构建 #${GITHUB_RUN_NUMBER}
-          - 修复 MP4 转封装后没有可用音视频轨：H.264 + AAC-LC 的 MPEG-TS 可直接封装为 MP4，保留视频和音频，不再只依赖系统播放器识别。
-          - 原生直封装不先合并完整 TS、不重新编码，分片直接读取并写入 samples 与 MP4；B 帧按解码顺序写表、按显示时间播放。
-          - 原生引擎不适用的分片/编码自动回退到原有系统转封装；仍失败时保留完整 TS。
-          - 旧任务留下的 assembled.ts 可在任务详情点「从保留的 TS 转换为 MP4」，不必重新下载或回到源站。
-          - 转换期间显示进度，可在清理列表时安全取消；封装成功后保留 MP4 并替换旧 TS。
-          - 保留实时编码参数更准确；旧 Release 与历史安装包不变。
+          - 修复 MP4 转封装后没有可用音视频轨：原生 H.264 + AAC-LC MPEG-TS 直封装保留音轨和 B 帧显示顺序，系统封装继续作为兼容回退，仍失败时保留完整 TS。
+          - 旧任务留下的 assembled.ts 可直接转换为 MP4；下载与二次转换进度都会同步到灵动岛和锁屏 Live Activity（iOS 16.1 起）。
+          - 后台辅助默认关闭，可在工具页主动选择静音混音或非精确定位；无活跃任务、权限拒绝或音频中断时停止并显示状态。
+          - 嗅探增加 MIME、响应正文特征、无后缀清单、文件名/大小/Range 元数据，批量去重并减少重复扫描。
+          - 恢复 Liquid Glass 环境、资源卡片和可拖动页面资源悬浮球；高频下载刷新按界面节奏合并。
+          - CI 执行 HLS/嗅探回归、真实音视频 fixture 严格解码和逐帧哈希比较，并验证 App、Safari 与 Widget 的版本和 IPA 结构。
+          - 性能优化未宣称普适 500 倍；动态岛、后台行为与真机兼容性仍以实际设备为准。旧 Release 与历史安装包不变。
 
           此 IPA 未签名。Sideloadly/AltStore/SideStore 等安装工具需要个人 Apple ID 或签名证书；TrollStore 按其适用系统和安装流程操作。
           下载资产：M3U8Grab.ipa；校验文件：sha256.txt。

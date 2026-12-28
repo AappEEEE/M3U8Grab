@@ -50,9 +50,10 @@ struct StreamsTab: View {
                 } else {
                     streamList
                 }
-            }
-            .navigationTitle("已嗅探")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题、域名或链接")
+             }
+             .navigationTitle("已嗅探")
+             .liquidGlassScene()
+             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题、域名或链接")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -69,15 +70,28 @@ struct StreamsTab: View {
                         } label: {
                             Label("回到浏览器继续嗅探", systemImage: "safari")
                         }
-                        Button {
-                            sniffer.isSniffingEnabled.toggle()
-                        } label: {
+                         Button {
+                             sniffer.isSniffingEnabled.toggle()
+                         } label: {
                             Label(sniffer.isSniffingEnabled ? "暂停嗅探" : "恢复嗅探",
                                   systemImage: sniffer.isSniffingEnabled ? "pause.circle" : "play.circle")
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            sniffer.clear()
+                         }
+                         Divider()
+                         Button {
+                             copyVisibleLinks()
+                         } label: {
+                             Label("复制筛选结果链接", systemImage: "doc.on.doc")
+                         }
+                         .disabled(visibleStreams.isEmpty)
+                         Button {
+                             copyVisibleJSON()
+                         } label: {
+                             Label("导出筛选结果 JSON", systemImage: "curlybraces")
+                         }
+                         .disabled(visibleStreams.isEmpty)
+                         Divider()
+                         Button(role: .destructive) {
+                             sniffer.clear()
                         } label: {
                             Label("清空列表", systemImage: "trash")
                         }
@@ -91,7 +105,7 @@ struct StreamsTab: View {
     }
 
     /// 从剪贴板抓第一个视频链接：系统 Safari 里用书签小工具复制后走这里。
-    private func importFromClipboard() {
+     private func importFromClipboard() {
         let raw = UIPasteboard.general.string ?? ""
         guard let match = raw.range(of: #"https?://[^\s"'<>]+"#, options: .regularExpression) else {
             store.toast = "剪贴板里没有链接"
@@ -108,7 +122,27 @@ struct StreamsTab: View {
             kind = .file
         }
         sniffer.add(urlString: link, kind: kind, pageURLString: nil, pageTitle: "剪贴板导入")
-        store.toast = "已导入 1 个链接"
+         store.toast = "已导入 1 个链接"
+     }
+
+    private func copyVisibleLinks() {
+        let text = visibleStreams.map(\.url.absoluteString).joined(separator: "\n")
+        guard !text.isEmpty else { return }
+        copyToPasteboard(text)
+        store.toast = "已复制 \(visibleStreams.count) 条链接"
+    }
+
+    private func copyVisibleJSON() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(visibleStreams),
+              let text = String(data: data, encoding: .utf8) else {
+            store.toast = "导出失败"
+            return
+        }
+        copyToPasteboard(text)
+        store.toast = "已复制 \(visibleStreams.count) 条资源的 JSON"
     }
 
     private var filterBar: some View {
@@ -127,15 +161,11 @@ struct StreamsTab: View {
                 .font(.caption.monospacedDigit())
                 .foregroundColor(.secondary)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-        .overlay(
-            Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 0.5),
-            alignment: .bottom
-        )
+         .padding(.horizontal, 14)
+         .padding(.vertical, 8)
+         .glassSurface(cornerRadius: 18)
+         .padding(.horizontal, 12)
+         .padding(.top, 8)
     }
 
     private var streamList: some View {
@@ -149,9 +179,12 @@ struct StreamsTab: View {
                             sniffer: sniffer,
                             store: store
                         )
-                    } label: {
-                        StreamRow(stream: stream, isPreparing: quickTasks.contains(stream.id))
-                    }
+                     } label: {
+                         StreamRow(stream: stream, isPreparing: quickTasks.contains(stream.id))
+                     }
+                     .listRowInsets(EdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 14))
+                     .listRowSeparator(.hidden)
+                     .listRowBackground(Color.clear)
                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
                         Button {
                             quickDownload(stream)
@@ -180,8 +213,9 @@ struct StreamsTab: View {
             } footer: {
                 Text("在「浏览器」里播放视频后，地址会被自动抓取。右滑可直接下载最高清晰度；切换页面不会清空列表。")
             }
-        }
-        .listStyle(.insetGrouped)
+         }
+         .listStyle(.insetGrouped)
+         .liquidGlassListScene()
     }
 
     private var noMatchState: some View {
@@ -249,7 +283,7 @@ struct StreamsTab: View {
     }
 }
 
-struct StreamRow: View {
+struct StreamRow: View, Equatable {
     let stream: SniffedStream
     var isPreparing: Bool = false
 
@@ -267,8 +301,8 @@ struct StreamRow: View {
                 Text(stream.displayTitle)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
-                HStack(spacing: 6) {
-                    Text(stream.kind.badge)
+                 HStack(spacing: 6) {
+                     Text(stream.kind.badge)
                         .font(.caption2.weight(.bold))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
@@ -277,9 +311,15 @@ struct StreamRow: View {
                     Text(stream.hostText)
                         .font(.caption)
                         .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-            }
+                         .lineLimit(1)
+                 }
+                 if !metadataText.isEmpty {
+                     Text(metadataText)
+                         .font(.caption2)
+                         .foregroundColor(.secondary)
+                         .lineLimit(1)
+                 }
+             }
             Spacer(minLength: 4)
             if isPreparing {
                 ProgressView().controlSize(.small)
@@ -289,6 +329,25 @@ struct StreamRow: View {
                     .foregroundColor(.secondary)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .glassSurface(cornerRadius: 18)
+     }
+
+    private var metadataText: String {
+        var parts: [String] = []
+        if let category = stream.category {
+            switch category {
+            case .manifest: parts.append("播放列表")
+            case .video: parts.append("视频")
+            case .audio: parts.append("音频")
+            case .subtitle: parts.append("字幕")
+            case .file: parts.append("文件")
+            }
+        }
+        if let type = stream.contentType, !type.isEmpty { parts.append(type) }
+        if let length = stream.contentLength, length > 0 { parts.append(formatBytes(length)) }
+        if let source = stream.source, !source.isEmpty { parts.append(source) }
+        return parts.joined(separator: " · ")
     }
 }

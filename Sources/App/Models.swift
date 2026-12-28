@@ -36,6 +36,15 @@ enum StreamKind: String, Codable {
     var isPlaylist: Bool { self != .file }
 }
 
+/// 资源的细分类。下载能力仍由 StreamKind 决定，避免新增枚举值破坏旧 UI / 持久化数据。
+enum SniffedResourceCategory: String, Codable {
+    case manifest
+    case video
+    case audio
+    case subtitle
+    case file
+}
+
 struct SniffedStream: Identifiable, Hashable, Codable {
     var id: UUID = UUID()
     var url: URL
@@ -43,9 +52,18 @@ struct SniffedStream: Identifiable, Hashable, Codable {
     var pageTitle: String?
     var kind: StreamKind = .hls
     var discoveredAt: Date = Date()
+    // 可选字段让旧 JSON 无需迁移即可解码；保持既有成员顺序与默认构造器兼容。
+    var category: SniffedResourceCategory? = nil
+    var contentType: String? = nil
+    var contentLength: Int64? = nil
+    var contentDisposition: String? = nil
+    var fileName: String? = nil
+    var acceptRanges: String? = nil
+    var source: String? = nil
 
     var displayTitle: String {
         if let title = pageTitle, !title.isEmpty { return title }
+        if let fileName, !fileName.isEmpty { return fileName }
         return url.lastPathComponent.isEmpty ? url.host ?? "未知来源" : url.lastPathComponent
     }
 

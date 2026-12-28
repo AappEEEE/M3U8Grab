@@ -7,3 +7,5 @@ DerivedData/
 xcuserdata/
 *.ipa
 *.zip
+__pycache__/
+*.pyc

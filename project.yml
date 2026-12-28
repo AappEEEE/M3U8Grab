@@ -10,8 +10,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.5.0"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.6.0"
+    CURRENT_PROJECT_VERSION: "7"
     IPHONEOS_DEPLOYMENT_TARGET: "15.0"
     ENABLE_BITCODE: "NO"
     SWIFT_OPTIMIZATION_LEVEL: "-O"
@@ -28,6 +28,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources/App
+      - path: Sources/Shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.m3u8grab.app
@@ -42,6 +43,25 @@ targets:
       - target: M3U8GrabSafari
         embed: true
         codeSign: true
+      - target: M3U8GrabDownloadWidget
+        embed: true
+        codeSign: true
+
+  M3U8GrabDownloadWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/Widget
+      - path: Sources/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.m3u8grab.app.DownloadWidget
+        PRODUCT_NAME: M3U8GrabDownloadWidget
+        INFOPLIST_FILE: Config/Widget-Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "16.1"
+        SKIP_INSTALL: "YES"
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 
   M3U8GrabSafari:
     type: app-extension

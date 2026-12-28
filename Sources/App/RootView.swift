@@ -48,9 +48,10 @@ struct RootView: View {
                     Label("工具", systemImage: "wrench.and.screwdriver")
                 }
                 .tag(3)
-        }
-        .accentColor(.accentColor)
-        .overlay(alignment: .top) {
+         }
+         .accentColor(.accentColor)
+         .liquidGlassScene()
+         .overlay(alignment: .top) {
             if let hint = clipboardHint {
                 clipboardBanner(url: hint)
                     .padding(.horizontal, 12)
@@ -59,19 +60,36 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: clipboardHint)
-        .onOpenURL { url in
-            handleDeepLink(url)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            guard clipboardWatch else { return }
+         .onOpenURL { url in
+             handleDeepLink(url)
+         }
+         .onAppear {
+             synchronizeCompanions()
+         }
+         .onReceive(store.objectWillChange) { _ in
+             // objectWillChange 在属性写入前发出；下一主线程周期读取一致快照。
+             DispatchQueue.main.async {
+                 synchronizeCompanions()
+             }
+         }
+         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+             synchronizeCompanions()
+             LiveActivityController.shared.refreshAvailability()
+             BackgroundKeepAliveController.shared.refresh()
+             guard clipboardWatch else { return }
             // 稍微延迟，避免和启动动画 / 深链处理互相打断
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 inspectClipboard()
             }
         }
+     }
+
+    private func synchronizeCompanions() {
+        LiveActivityController.shared.synchronize(jobs: store.jobs)
+        BackgroundKeepAliveController.shared.synchronize(activeDownloadCount: store.activeCount)
     }
 
-    // MARK: - 剪贴板
+     // MARK: - 剪贴板
 
     private func inspectClipboard() {
         guard clipboardWatch else { return }

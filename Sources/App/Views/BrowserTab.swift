@@ -4,12 +4,17 @@ import WebKit
 struct BrowserTab: View {
     @ObservedObject var engine: BrowserEngine
     @ObservedObject var sniffer: Sniffer
-    @ObservedObject var store: DownloadStore
+    // 仅把 Store 传给资源面板；浏览器页面不订阅每个下载进度刷新。
+    let store: DownloadStore
     @Binding var selectedTab: Int
 
     @State private var editingAddress = false
     @State private var showSniffedToast = false
     @State private var showPanel = false
+    @AppStorage("floatBall.x") private var ballX: Double = 0.86
+    @AppStorage("floatBall.y") private var ballY: Double = 0.76
+    @State private var dragCenter: CGPoint?
+    @State private var dragOrigin: CGPoint?
 
     var body: some View {
         NavigationView {
@@ -23,6 +28,13 @@ struct BrowserTab: View {
 
                 ZStack(alignment: .bottom) {
                     WebViewContainer(engine: engine)
+
+                    // 悬浮球只存在于网页区域，地址栏及其按钮始终在独立上层布局之外。
+                    GeometryReader { proxy in
+                        if !sniffer.streams.isEmpty {
+                            floatingBall(in: proxy.size)
+                        }
+                    }
 
                     VStack(spacing: 8) {
                         if let playlist = engine.interceptedPlaylist {
@@ -42,6 +54,7 @@ struct BrowserTab: View {
                     bottomToolbar
                 }
             }
+            .liquidGlassScene()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -76,12 +89,132 @@ struct BrowserTab: View {
             SniffedPanelSheet(engine: engine, sniffer: sniffer, store: store, selectedTab: $selectedTab)
         }
         .onChange(of: sniffer.streams.count) { newValue in
-            guard newValue > 0 else { return }
+            guard newValue > 0 else {
+                showSniffedToast = false
+                resetFloatingBallDrag()
+                return
+            }
             withAnimation(.easeOut(duration: 0.2)) { showSniffedToast = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
                 withAnimation(.easeIn(duration: 0.2)) { showSniffedToast = false }
             }
         }
+        .onChange(of: engine.currentURL) { _ in
+            // 页面导航可能中断手势；保留归一化位置，但不带入旧页面的拖动状态。
+            resetFloatingBallDrag()
+        }
+        .onChange(of: selectedTab) { newValue in
+            if newValue != 0 { resetFloatingBallDrag() }
+        }
+    }
+
+    // MARK: - 悬浮资源球
+
+    /// 可拖动的 Liquid Glass 资源球；归一化位置跨页面及启动保留。
+    private func floatingBall(in size: CGSize) -> some View {
+        let radius: CGFloat = 28
+        let restoredCenter = CGPoint(x: CGFloat(ballX) * size.width, y: CGFloat(ballY) * size.height)
+        let center = clampedBallCenter(dragCenter ?? restoredCenter, radius: radius, in: size)
+
+        return ZStack {
+            Circle()
+                .fill(.ultraThinMaterial)
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color.accentColor.opacity(0.88),
+                            Color(red: 0.36, green: 0.36, blue: 0.94).opacity(0.78)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.52), Color.white.opacity(0.025)],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.82), Color.white.opacity(0.16)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+
+            Image(systemName: "play.rectangle.on.rectangle.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(.white)
+                .shadow(color: Color.black.opacity(0.16), radius: 2, x: 0, y: 1)
+
+            Text("\(sniffer.streams.count)")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.red))
+                .overlay(Capsule().stroke(Color.white.opacity(0.9), lineWidth: 1))
+                .offset(x: 19, y: -20)
+        }
+        .frame(width: radius * 2, height: radius * 2)
+        .shadow(color: Color.accentColor.opacity(0.20), radius: 15, x: 0, y: 5)
+        .shadow(color: Color.black.opacity(0.25), radius: 9, x: 0, y: 5)
+        .contentShape(Circle())
+        .position(center)
+        .onTapGesture { showPanel = true }
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { value in
+                    // 以按下时的球心为基准，避免球心跳到手指落点。
+                    let origin = dragOrigin ?? center
+                    if dragOrigin == nil { dragOrigin = center }
+                    dragCenter = clampedBallCenter(
+                        CGPoint(x: origin.x + value.translation.width, y: origin.y + value.translation.height),
+                        radius: radius,
+                        in: size
+                    )
+                }
+                .onEnded { _ in
+                    defer { dragOrigin = nil }
+                    guard let end = dragCenter, size.width > 0, size.height > 0 else {
+                        dragCenter = nil
+                        return
+                    }
+                    let bounded = clampedBallCenter(end, radius: radius, in: size)
+                    ballX = Double(bounded.x / size.width)
+                    ballY = Double(bounded.y / size.height)
+                    dragCenter = nil
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+        )
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("本页资源 \(sniffer.streams.count) 个")
+        .accessibilityHint("打开资源列表；拖动可调整位置")
+        .transition(.scale.combined(with: .opacity))
+        .animation(.easeOut(duration: 0.18), value: sniffer.streams.count)
+    }
+
+    /// 分别钳制两轴；极小布局退化为居中，避免 lowerBound 大于 upperBound。
+    private func clampedBallCenter(_ point: CGPoint, radius: CGFloat, in size: CGSize) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let margin: CGFloat = 7
+        let xInset = min(radius + margin, size.width / 2)
+        let yInset = min(radius + margin, size.height / 2)
+        return CGPoint(
+            x: min(max(xInset, point.x), size.width - xInset),
+            y: min(max(yInset, point.y), size.height - yInset)
+        )
+    }
+
+    private func resetFloatingBallDrag() {
+        dragCenter = nil
+        dragOrigin = nil
     }
 
     // MARK: - 地址栏

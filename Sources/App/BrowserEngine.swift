@@ -44,14 +44,12 @@ final class BrowserEngine: NSObject, ObservableObject {
 
         let controller = WKUserContentController()
         controller.add(self, name: GrabConstants.messageHandlerName)
-        if let scriptSource = BrowserEngine.loadInjectedScript() {
-            let script = WKUserScript(
-                source: scriptSource,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            )
-            controller.addUserScript(script)
-        }
+        let script = WKUserScript(
+            source: BrowserEngine.loadInjectedScript(),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        controller.addUserScript(script)
         configuration.userContentController = controller
 
         let created = WKWebView(frame: .zero, configuration: configuration)
@@ -104,20 +102,13 @@ final class BrowserEngine: NSObject, ObservableObject {
         return created
     }
 
-    private static func loadInjectedScript() -> String? {
+    private static func loadInjectedScript() -> String {
         if let url = Bundle.main.url(forResource: "injected", withExtension: "js"),
            let text = try? String(contentsOf: url, encoding: .utf8) {
             return text
         }
-        // 兜底：脚本没打进 bundle 时至少保住 fetch/XHR 两条通道
-        return """
-        (function(){if(window.__m3u8grabInstalled)return;window.__m3u8grabInstalled=true;
-        function r(u){try{var a=new URL(u,location.href).href;if(!/\\.m3u8(\\?|#|$)/i.test(a))return;
-        window.webkit.messageHandlers.m3u8grab.postMessage({type:'stream',url:a,kind:'hls',pageURL:location.href,pageTitle:document.title||''});}catch(e){}}
-        var f=window.fetch;if(f)window.fetch=function(i){try{r(typeof i==='string'?i:(i&&i.url))}catch(e){};return f.apply(this,arguments)};
-        var o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{r(u)}catch(e){};return o.apply(this,arguments)};
-        })();
-        """
+        // 唯一完整实现位于 Resources/injected.js；资源漏打包时明确报错，不维护第二份嗅探脚本。
+        return "console.error('M3U8Grab: bundled Resources/injected.js is missing');"
     }
 
     // MARK: - 导航

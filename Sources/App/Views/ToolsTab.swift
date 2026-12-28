@@ -4,6 +4,17 @@ struct ToolsTab: View {
     @ObservedObject var engine: BrowserEngine
     @ObservedObject var sniffer: Sniffer
     @ObservedObject var store: DownloadStore
+    @StateObject private var liveActivityController: LiveActivityController
+    @StateObject private var backgroundKeepAlive: BackgroundKeepAliveController
+
+    @MainActor
+    init(engine: BrowserEngine, sniffer: Sniffer, store: DownloadStore) {
+        _engine = ObservedObject(wrappedValue: engine)
+        _sniffer = ObservedObject(wrappedValue: sniffer)
+        _store = ObservedObject(wrappedValue: store)
+        _liveActivityController = StateObject(wrappedValue: LiveActivityController.shared)
+        _backgroundKeepAlive = StateObject(wrappedValue: BackgroundKeepAliveController.shared)
+    }
 
     @AppStorage("clipboardWatch") private var clipboardWatch = false
 
@@ -64,6 +75,55 @@ struct ToolsTab: View {
                         }
                     }
                     Toggle("完成后自动保存到相册", isOn: $store.autoSaveToPhotos)
+                }
+
+                Section {
+                    HStack {
+                        Label("锁屏与灵动岛", systemImage: "rectangle.inset.filled.and.person.filled")
+                        Spacer()
+                        Text(liveActivityController.availabilityText)
+                            .foregroundColor(.secondary)
+                    }
+                    Text(liveActivityController.detailText)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } header: {
+                    Text("实时活动")
+                } footer: {
+                    Text("iOS 16.1 及以上显示下载进度；灵动岛仅限支持的硬件。系统禁用实时活动或设备不支持时，下载和应用内进度不受影响。")
+                }
+
+                Section {
+                    Picker("后台策略", selection: $backgroundKeepAlive.mode) {
+                        ForEach(BackgroundKeepAliveMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Text(backgroundKeepAlive.mode.explanation)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    HStack {
+                        Text("状态")
+                        Spacer()
+                        Text(backgroundKeepAlive.status.title)
+                            .foregroundColor(backgroundKeepAlive.status == .running ? .green : .secondary)
+                    }
+                    Text(backgroundKeepAlive.statusDetail)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if backgroundKeepAlive.canRetry {
+                        Button("重试当前策略") { backgroundKeepAlive.retry() }
+                    }
+                    if backgroundKeepAlive.needsLocationSettings {
+                        Button("打开系统设置") {
+                            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                } header: {
+                    Text("后台下载（可选）")
+                } footer: {
+                    Text("只协助争取后台执行时间，不保证无限保活；iOS 仍可因省电、权限或资源管理挂起/终止 App。实时活动本身不提供后台执行权限。策略仅在有活跃下载时运行，数量归零自动停止。")
                 }
 
                 Section {
@@ -141,7 +201,11 @@ struct ToolsTab: View {
                 }
             }
             .navigationTitle("工具")
-            .onAppear(perform: refreshFiles)
+            .onAppear {
+                refreshFiles()
+                liveActivityController.refreshAvailability()
+                backgroundKeepAlive.refresh()
+            }
             .alert("清除网页数据？", isPresented: $showClearCacheConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("清除", role: .destructive) {

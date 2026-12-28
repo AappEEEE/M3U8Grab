@@ -74,5 +74,14 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>location</string>
+	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>仅在你选择“非精确定位”且有活跃下载时获取粗定位，以协助维持下载；不会用于记录行踪。</string>
 </dict>
 </plist>

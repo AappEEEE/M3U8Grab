@@ -96,7 +96,7 @@ final class DownloadJob: ObservableObject, Identifiable {
     }
     var completedSegmentCount: Int { completedSegments }
     var canConvertToMP4: Bool {
-        !isDirect && format == .mp4 && phase == .finished && !isConverting
+        task == nil && !isDirect && format == .mp4 && phase == .finished && !isConverting
             && outputURL?.pathExtension.lowercased() == "ts"
     }
 
@@ -162,7 +162,9 @@ final class DownloadJob: ObservableObject, Identifiable {
         let previousStatus = statusText
         conversionTask = Task { [weak self] in
             guard let self else { return }
+            self.beginBackgroundTask()
             defer {
+                self.endBackgroundTask()
                 self.isConverting = false
                 self.conversionProgress = nil
                 self.conversionTask = nil
@@ -518,6 +520,12 @@ final class DownloadJob: ObservableObject, Identifiable {
             let ts = workspace.appendingPathComponent("assembled.ts")
             do {
                 try await Self.merge(files: files, into: ts)
+            } catch {
+                // 拼接失败时 TS 可能不完整，绝不能作为成功产物交付或留作后续转换源。
+                try? FileManager.default.removeItem(at: ts)
+                throw error
+            }
+            do {
                 try Task.checkCancellation()
                 statusText = "兼容引擎：无损转封装为 MP4…"
                 try await Self.legacyRemux(input: ts, output: mp4)
@@ -590,7 +598,8 @@ final class DownloadJob: ObservableObject, Identifiable {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "m3u8grab.download") { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                if self.canPause { self.pause() }
+                if self.isConverting { self.cancelConversion() }
+                else if self.canPause { self.pause() }
                 self.endBackgroundTask()
             }
         }

@@ -19,7 +19,8 @@ enum DownloadFilter: String, CaseIterable, Identifiable {
 
 struct DownloadsTab: View {
     @ObservedObject var store: DownloadStore
-    @ObservedObject var sniffer: Sniffer
+    // 保留 RootView 的初始化签名；下载页不展示嗅探状态，无需订阅其高频更新。
+    let sniffer: Sniffer
     @State private var selectedJob: DownloadJob?
     @State private var shareItem: SharedFile?
     @State private var showSettings = false
@@ -31,27 +32,20 @@ struct DownloadsTab: View {
                 if store.jobs.isEmpty { emptyState }
                 else {
                     VStack(spacing: 0) {
-                        Picker("筛选", selection: $filter) {
-                            ForEach(DownloadFilter.allCases) { option in
-                                Text(option.title).tag(option)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .overlay(
-                            Rectangle()
-                                .fill(Color.primary.opacity(0.06))
-                                .frame(height: 0.5),
-                            alignment: .bottom
-                        )
+                        filterBar
 
                         if filteredJobs.isEmpty {
-                            Text("这个分类里还没有任务")
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            VStack(spacing: 12) {
+                                Image(systemName: "line.3.horizontal.decrease.circle")
+                                    .font(.system(size: 38, weight: .light))
+                                    .foregroundColor(.secondary)
+                                Text("这个分类里还没有任务")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                                Button("显示全部任务") { filter = .all }
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                         } else {
                             List {
                                 if store.activeCount > 0 {
@@ -67,12 +61,29 @@ struct DownloadsTab: View {
                                             Spacer()
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .glassSurface(cornerRadius: 17, tint: .accentColor, strokeOpacity: 0.35)
+                                        .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+                                        .listRowSeparator(.hidden)
                                         .listRowBackground(Color.clear)
                                     }
                                 }
                                 Section {
                                     ForEach(filteredJobs) { job in
-                                        JobRow(job: job, store: store) { selectedJob = job }
+                                        JobRow(
+                                            job: job,
+                                            showDetails: { selectedJob = job },
+                                            pause: { store.pause(job) },
+                                            resume: { store.resume(job) },
+                                            cancel: { store.cancel(job) }
+                                        )
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 9)
+                                            .glassListCard()
+                                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                                            .listRowSeparator(.hidden)
+                                            .listRowBackground(Color.clear)
                                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                                 Button(role: .destructive) { store.remove(job, deleteFile: true) } label: { Label("删除", systemImage: "trash") }
                                                     .disabled(job.isStopping)
@@ -93,11 +104,13 @@ struct DownloadsTab: View {
                                 }
                             }
                             .listStyle(.insetGrouped)
+                            .liquidGlassListScene()
                         }
                     }
                 }
             }
             .navigationTitle("下载")
+            .liquidGlassScene()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -113,13 +126,13 @@ struct DownloadsTab: View {
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
             }
-            .sheet(item: $selectedJob) { JobDetailSheet(job: $0, store: store) }
+            .sheet(item: $selectedJob) { JobDetailSheet(jobID: $0.id, store: store) }
             .sheet(isPresented: $showSettings) { SettingsSheet(store: store) }
             .sheet(item: $shareItem) { ActivityView(items: [$0.url]) }
             .overlay(alignment: .bottom) {
                 if let toast = store.toast {
                     Text(toast).font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(.regularMaterial).clipShape(Capsule()).padding(.bottom, 18).transition(.opacity)
+                        .glassSurface(cornerRadius: 20).padding(.bottom, 18).transition(.opacity)
                         .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { withAnimation { store.toast = nil } } }
                 }
             }
@@ -130,9 +143,22 @@ struct DownloadsTab: View {
     private var filteredJobs: [DownloadJob] {
         switch filter {
         case .all: return store.jobs
-        case .active: return store.jobs.filter { $0.isActive || $0.phase == .paused || $0.phase == .failed }
+        case .active: return store.jobs.filter { $0.isActive || $0.isConverting || $0.phase == .paused || $0.phase == .failed }
         case .finished: return store.jobs.filter { $0.phase == .finished }
         }
+    }
+
+    private var filterBar: some View {
+        Picker("筛选", selection: $filter) {
+            ForEach(DownloadFilter.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(4)
+        .glassSurface(cornerRadius: 17)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private var emptyState: some View {
@@ -142,14 +168,20 @@ struct DownloadsTab: View {
             Text("从「嗅探」里选一个流，或去「工具」手动粘贴 m3u8 地址。")
                 .font(.footnote).multilineTextAlignment(.center).foregroundColor(.secondary).padding(.horizontal, 40)
         }
+        .padding(.vertical, 28)
+        .glassSurface(cornerRadius: 24)
+        .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 }
 
 struct JobRow: View {
-    @ObservedObject var job: DownloadJob
-    @ObservedObject var store: DownloadStore
+    /// DownloadsTab 已观察 Store；这里只读取父视图本次刷新传入的任务快照。
+    let job: DownloadJob
     let showDetails: () -> Void
+    let pause: () -> Void
+    let resume: () -> Void
+    let cancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -176,7 +208,9 @@ struct JobRow: View {
                     .fixedSize()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(.secondary)
             }
-            if job.phase == .merging {
+            if job.isConverting {
+                ProgressView(value: job.conversionProgress ?? 0).progressViewStyle(.linear)
+            } else if job.phase == .merging {
                 // 合并阶段总字节数已知但耗时不定，用不确定进度条避免看起来卡死。
                 ProgressView().progressViewStyle(.linear)
             } else if job.phase.isActive || job.phase == .paused {
@@ -207,24 +241,29 @@ struct JobRow: View {
 
     @ViewBuilder
     private var actions: some View {
-        if job.phase.isActive || job.phase == .paused || job.phase == .failed || job.phase == .cancelled {
+        if job.isConverting {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在转换 MP4…").font(.caption).foregroundColor(.secondary)
+            }
+        } else if job.phase.isActive || job.phase == .paused || job.phase == .failed || job.phase == .cancelled {
             HStack(spacing: 12) {
                 if job.isStopping {
                     ProgressView().controlSize(.small)
                     Text("正在停止，请稍候…").font(.caption).foregroundColor(.secondary)
                 } else if job.phase.isActive {
                     if job.canPause {
-                        Button { store.pause(job) } label: { Label("暂停", systemImage: "pause.fill").frame(minHeight: 32) }
+                        Button(action: pause) { Label("暂停", systemImage: "pause.fill").frame(minHeight: 32) }
                             .accessibilityLabel("暂停下载")
                     }
-                    Button(role: .destructive) { store.cancel(job) } label: { Label("取消", systemImage: "xmark").frame(minHeight: 32) }
+                    Button(role: .destructive, action: cancel) { Label("取消", systemImage: "xmark").frame(minHeight: 32) }
                         .accessibilityLabel("取消下载")
                 } else {
-                    Button { store.resume(job) } label: {
+                    Button(action: resume) {
                         Label(job.phase == .cancelled ? "重新下载" : "继续下载", systemImage: "play.fill").frame(minHeight: 32)
                     }
                     if job.phase == .paused {
-                        Button(role: .destructive) { store.cancel(job) } label: { Label("取消", systemImage: "xmark").frame(minHeight: 32) }
+                        Button(role: .destructive, action: cancel) { Label("取消", systemImage: "xmark").frame(minHeight: 32) }
                     }
                 }
                 Spacer(minLength: 0)
@@ -257,73 +296,98 @@ struct JobRow: View {
 }
 
 struct JobDetailSheet: View {
-    @ObservedObject var job: DownloadJob
+    /// 只订阅 Store，并从其 jobs 快照解析当前任务；详情打开时同样跟随合并后的低频发布。
+    let jobID: UUID
     @ObservedObject var store: DownloadStore
     @State private var share: SharedFile?
     @Environment(\.dismiss) private var dismiss
 
+    private var job: DownloadJob? {
+        store.jobs.first { $0.id == jobID }
+    }
+
     var body: some View {
         NavigationView {
-            List {
-                Section("任务") {
-                    labeled("标题", job.title)
-                    labeled("来源", job.sourceURL.absoluteString, small: true)
-                    labeled("格式", job.format.displayName)
-                    labeled("状态", job.phase.displayName)
-                    if job.duration > 0 { labeled("时长", formatDuration(job.duration)) }
-                    if job.totalSegments > 0 { labeled("分片", "\(job.completedSegmentCount)/\(job.totalSegments)") }
-                    if let summary = job.processingSummary { labeled("封装", summary) }
-                    if job.phase.isActive || job.phase == .paused || job.phase == .failed {
-                        labeled("进度", String(format: "%.1f%%", job.progress * 100))
-                        ProgressView(value: job.progress).progressViewStyle(.linear)
+            Group {
+                if let job {
+                    detailList(for: job)
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 38, weight: .light))
+                            .foregroundColor(.secondary)
+                        Text("任务已移除")
+                            .foregroundColor(.secondary)
                     }
-                    if job.isConverting {
-                        let fraction = job.conversionProgress ?? 0
-                        labeled("转换为 MP4", String(format: "%.0f%% · 未重新编码", fraction * 100))
-                        ProgressView(value: fraction).progressViewStyle(.linear)
-                    }
-                    labeled("详情", job.statusText)
-                    if job.phase == .downloading {
-                        labeled("速度 · 剩余", [job.speedText, job.etaText].compactMap { $0 }.joined(separator: " · "))
-                    }
-                    if job.phase == .finished { labeled("大小", job.outputSizeText) }
-                }
-                if let error = job.errorText {
-                    Section("提示") { Text(error).font(.caption).foregroundColor(.red) }
-                }
-                Section {
-                    if job.isStopping {
-                        HStack { ProgressView(); Text("正在停止，请稍候…").foregroundColor(.secondary) }
-                    } else if job.phase.isActive {
-                        if job.canPause {
-                            Button { store.pause(job) } label: { Label("暂停下载", systemImage: "pause.circle") }
-                        }
-                        Button(role: .destructive) { store.cancel(job) } label: { Label("取消下载", systemImage: "xmark.circle") }
-                    } else if job.phase == .failed || job.phase == .cancelled || job.phase == .paused {
-                        Button { store.resume(job) } label: { Label(job.phase == .cancelled ? "重新下载" : "继续下载", systemImage: "play.circle") }
-                        if job.phase == .paused {
-                            Button(role: .destructive) { store.cancel(job) } label: { Label("取消下载", systemImage: "xmark.circle") }
-                        }
-                    }
-                    if job.phase == .finished, let url = job.outputURL {
-                        if job.canConvertToMP4 {
-                            Button { store.convertToMP4(job) } label: { Label("从保留的 TS 转换为 MP4", systemImage: "film") }
-                        }
-                        if !job.isConverting {
-                            Button { share = SharedFile(url: url) } label: { Label("分享 / 导出", systemImage: "square.and.arrow.up") }
-                            Button { store.saveToPhotos(job) } label: { Label(job.savedToPhotos ? "已保存到相册" : "保存到相册", systemImage: "photo.on.rectangle") }.disabled(job.savedToPhotos)
-                        }
-                        Button { openFolderInFiles(Paths.downloads) } label: { Label("在「文件」中查看", systemImage: "folder") }
-                    }
-                    Button(role: .destructive) { store.remove(job, deleteFile: true); dismiss() } label: { Label("删除任务与文件", systemImage: "trash") }
-                        .disabled(job.isStopping || job.isConverting)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .listStyle(.insetGrouped).navigationTitle("任务详情").navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScene()
+            .navigationTitle("任务详情").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
         .sheet(item: $share) { ActivityView(items: [$0.url]) }
+    }
+
+    private func detailList(for job: DownloadJob) -> some View {
+        List {
+            Section("任务") {
+                labeled("标题", job.title)
+                labeled("来源", job.sourceURL.absoluteString, small: true)
+                labeled("格式", job.format.displayName)
+                labeled("状态", job.phase.displayName)
+                if job.duration > 0 { labeled("时长", formatDuration(job.duration)) }
+                if job.totalSegments > 0 { labeled("分片", "\(job.completedSegmentCount)/\(job.totalSegments)") }
+                if let summary = job.processingSummary { labeled("封装", summary) }
+                if job.phase.isActive || job.phase == .paused || job.phase == .failed {
+                    labeled("进度", String(format: "%.1f%%", job.progress * 100))
+                    ProgressView(value: job.progress).progressViewStyle(.linear)
+                }
+                if job.isConverting {
+                    let fraction = job.conversionProgress ?? 0
+                    labeled("转换为 MP4", String(format: "%.0f%% · 未重新编码", fraction * 100))
+                    ProgressView(value: fraction).progressViewStyle(.linear)
+                }
+                labeled("详情", job.statusText)
+                if job.phase == .downloading {
+                    labeled("速度 · 剩余", [job.speedText, job.etaText].compactMap { $0 }.joined(separator: " · "))
+                }
+                if job.phase == .finished { labeled("大小", job.outputSizeText) }
+            }
+            if let error = job.errorText {
+                Section("提示") { Text(error).font(.caption).foregroundColor(.red) }
+            }
+            Section {
+                if job.isStopping {
+                    HStack { ProgressView(); Text("正在停止，请稍候…").foregroundColor(.secondary) }
+                } else if job.phase.isActive {
+                    if job.canPause {
+                        Button { store.pause(job) } label: { Label("暂停下载", systemImage: "pause.circle") }
+                    }
+                    Button(role: .destructive) { store.cancel(job) } label: { Label("取消下载", systemImage: "xmark.circle") }
+                } else if job.phase == .failed || job.phase == .cancelled || job.phase == .paused {
+                    Button { store.resume(job) } label: { Label(job.phase == .cancelled ? "重新下载" : "继续下载", systemImage: "play.circle") }
+                    if job.phase == .paused {
+                        Button(role: .destructive) { store.cancel(job) } label: { Label("取消下载", systemImage: "xmark.circle") }
+                    }
+                }
+                if job.phase == .finished, let url = job.outputURL {
+                    if job.canConvertToMP4 {
+                        Button { store.convertToMP4(job) } label: { Label("从保留的 TS 转换为 MP4", systemImage: "film") }
+                    }
+                    if !job.isConverting {
+                        Button { share = SharedFile(url: url) } label: { Label("分享 / 导出", systemImage: "square.and.arrow.up") }
+                        Button { store.saveToPhotos(job) } label: { Label(job.savedToPhotos ? "已保存到相册" : "保存到相册", systemImage: "photo.on.rectangle") }.disabled(job.savedToPhotos)
+                    }
+                    Button { openFolderInFiles(Paths.downloads) } label: { Label("在「文件」中查看", systemImage: "folder") }
+                }
+                Button(role: .destructive) { store.remove(job, deleteFile: true); dismiss() } label: { Label("删除任务与文件", systemImage: "trash") }
+                    .disabled(job.isStopping || job.isConverting)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .liquidGlassListScene()
     }
 
     private func labeled(_ name: String, _ value: String, small: Bool = false) -> some View {
@@ -349,6 +413,7 @@ struct SettingsSheet: View {
                 } footer: { Text("默认并发 8。并发越高通常越快，但站点可能限速；遇到 403 或不稳定可降至 2–4。失败分片会在主体下载后以较低并发重试。") }
                 Section { Button { openFolderInFiles(Paths.downloads) } label: { Label("在「文件」App 中打开下载目录", systemImage: "folder") } }
             }
+            .liquidGlassListScene()
             .navigationTitle("下载设置").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } } }
         }
