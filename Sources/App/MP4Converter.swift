@@ -259,9 +259,10 @@ enum EmbeddedFFmpeg {
     static func selfCheck() -> (ok: Bool, detail: String) {
         #if canImport(ffmpegkit)
         let versionSession = FFmpegKit.executeWithArguments(["-hide_banner", "-version"])
-        let versionOutput = versionSession.getLogs().map { $0.getMessage() }.joined()
-            .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
-            .first.map(String.init) ?? ""
+        let versionMessages: [String] = versionSession.getLogs().map { log in log.getMessage() }
+        let versionJoined: String = versionMessages.joined()
+        let versionFirstLine: String = versionJoined.components(separatedBy: "\n").first ?? ""
+        let versionOutput: String = versionFirstLine.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         guard versionSession.getReturnCode()?.isValueSuccess() == true, !versionOutput.isEmpty else {
             return (false, "ffmpeg -version 未返回成功（returnCode=\(String(describing: versionSession.getReturnCode()))）")
         }
